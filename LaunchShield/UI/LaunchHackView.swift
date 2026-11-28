@@ -54,6 +54,10 @@ private struct LaunchHackGalleryItem: Identifiable, Equatable {
     /// 成套素材的文件数与内容摘要（名字＋大小），只有成套有。
     var bundleFileCount: Int = 0
     var bundleContents: [String] = []
+    /// 判断依据（Grace 2026-11-29 定，只有成套包做）：包里最大的
+    /// 一张图的相对路径，它的解码预览存 previewData 当代表图，
+    /// 用户先看个影子再决定标不标。落盘保存路径、预览重开补回。
+    var bundlePreviewPath: String? = nil
     /// 动图的原始数据（不落盘，重开页面重新探补回），播放用。
     var animationData: Data? = nil
     /// 第 100 条：图片的差分哈希（dHash），探针解码时顺手算好，
@@ -107,6 +111,7 @@ extension LaunchHackGalleryItem: Codable {
         case bundleID, groupID, appName, rootPath, relativePath
         case size, modifiedAt, pixelWidth, pixelHeight, pathScore
         case kind, durationSeconds, bundleFileCount, bundleContents
+        case bundlePreviewPath
         case imageHash
     }
 
@@ -128,6 +133,8 @@ extension LaunchHackGalleryItem: Codable {
         durationSeconds = try box.decodeIfPresent(Double.self, forKey: .durationSeconds)
         bundleFileCount = try box.decodeIfPresent(Int.self, forKey: .bundleFileCount) ?? 0
         bundleContents = try box.decodeIfPresent([String].self, forKey: .bundleContents) ?? []
+        // 判断依据新增字段：旧落盘没有，给空（第 53 条规矩）。
+        bundlePreviewPath = try box.decodeIfPresent(String.self, forKey: .bundlePreviewPath)
         // 第 100 条新增字段：旧落盘没有，给空（第 53 条规矩）。
         imageHash = try box.decodeIfPresent(UInt64.self, forKey: .imageHash)
         previewData = nil
@@ -150,6 +157,7 @@ extension LaunchHackGalleryItem: Codable {
         try box.encodeIfPresent(durationSeconds, forKey: .durationSeconds)
         try box.encode(bundleFileCount, forKey: .bundleFileCount)
         try box.encode(bundleContents, forKey: .bundleContents)
+        try box.encodeIfPresent(bundlePreviewPath, forKey: .bundlePreviewPath)
         try box.encodeIfPresent(imageHash, forKey: .imageHash)
     }
 }
@@ -619,13 +627,20 @@ private final class LaunchHackModel: ObservableObject {
     }
 
     private func refillPreviews(channel: Channel) {
-        // 成套素材没有预览图，天生就是空的，不用补；其余按种类
-        // 各自重新探测（视频抽帧、动图连原始数据一起补回）。
-        let missing = gallery.filter { !$0.kind.isBundle && $0.previewData == nil }
+        // 成套素材补的是代表图（包里最大那张图，路径落盘时存了）；
+        // 其余按种类各自重新探测（视频抽帧、动图连原始数据补回）。
+        let missing = gallery.filter {
+            $0.previewData == nil && (!$0.kind.isBundle || $0.bundlePreviewPath != nil)
+        }
         guard !missing.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async {
             for item in missing {
-                let full = item.rootPath + "/" + item.relativePath
+                let full: String
+                if item.kind.isBundle, let rep = item.bundlePreviewPath {
+                    full = item.rootPath + "/" + rep
+                } else {
+                    full = item.rootPath + "/" + item.relativePath
+                }
                 if item.kind == .video {
                     guard let probe = LaunchHackVideoProbe.probe(
                         path: full, relativePath: item.relativePath, channel: channel) else { continue }
@@ -1134,6 +1149,16 @@ private final class LaunchHackModel: ObservableObject {
                         item.kind = kind
                         item.bundleFileCount = members.count
                         item.bundleContents = Array(contents)
+                        // 判断依据：包里最大的图当代表图，扫描时顺手
+                        // 解码存下，用户在墙上和详情里能先看个影子。
+                        if let rep = members.filter({ (kindOf[$0.path] ?? .other) == .image })
+                            .max(by: { $0.size < $1.size }) {
+                            item.bundlePreviewPath = relativeOf(rep)
+                            if let probe = LaunchHackImageProbe.probe(
+                                path: rep.path, relativePath: relativeOf(rep), channel: channel) {
+                                item.previewData = probe.previewData
+                            }
+                        }
                         dynamicPool.append(item)
                         bundleCount += 1
                     }
@@ -1533,7 +1558,7 @@ struct LaunchHackView: View {
                         Text("\(model.gallery.count) 项")
                             .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.secondaryText)
                     }
-                    Text("按证据排出的大图和动态素材，小图已略过。点开看：视频能播、动图会动，成套的看整个文件夹。认出是广告就标记它，标好点上面「去除选中的广告」直接去除。")
+                    Text("按证据排出的大图和动态素材，小图已略过。点开看：视频能播、动图会动，成套的看代表图和整个文件夹的内容。认出是广告就标记它，标好点上面「去除选中的广告」直接去除。")
                         .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
                     // 第 62 条：固定三列、每格等大正方形；图片用
                     // overlay 塞进格子并裁切，绝不溢出压到邻格；
@@ -1570,9 +1595,14 @@ struct LaunchHackView: View {
                                         }
                                         .overlay(alignment: .bottomLeading) {
                                             // 第 69 条：视频/动图在格子左下
-                                            // 角标明种类，视频带时长。
-                                            if item.kind == .video || item.kind == .animated {
-                                                Text(kindBadgeText(item))
+                                            // 角标明种类，视频带时长。成套素材
+                                            // 有代表图时也标：免得把整包看成
+                                            // 单张图。
+                                            if item.kind == .video || item.kind == .animated
+                                                || (item.kind.isBundle && item.previewData != nil) {
+                                                Text(item.kind.isBundle
+                                                     ? "\(item.kind.badge) · 共 \(item.bundleFileCount) 个文件"
+                                                     : kindBadgeText(item))
                                                     .font(.system(size: 9, weight: .semibold))
                                                     .foregroundStyle(.white)
                                                     .padding(.horizontal, 5).padding(.vertical, 2)
@@ -1656,19 +1686,27 @@ struct LaunchHackView: View {
                                 Image(uiImage: ui).resizable().scaledToFit()
                             }
                         case .lottie, .htmlBundle:
-                            // 成套素材没有单张图可看：列夹里都有
-                            // 什么，用户对着名单认整套。
+                            // 成套素材认整套：有代表图先看影子（包里
+                            // 最大的一张），再对着文件名单认。
                             VStack(alignment: .leading, spacing: 6) {
                                 Label(item.kind.badge, systemImage: item.kind == .lottie ? "play.square.stack" : "globe")
                                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.primaryText)
+                                if let data = item.previewData, let ui = UIImage(data: data) {
+                                    Image(uiImage: ui).resizable().scaledToFit()
+                                        .frame(maxWidth: .infinity, maxHeight: 120, alignment: .center)
+                                    Text(item.kind == .lottie
+                                         ? "这是包里最大的一张图，动画的样子主要看它："
+                                         : "这是包里最大的一张图，这个网页包的样子主要看它：")
+                                        .font(.system(size: 11)).foregroundStyle(Color.secondaryText)
+                                }
                                 Text("整个文件夹共 \(item.bundleFileCount) 个文件：")
                                     .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
-                                ForEach(Array(item.bundleContents.prefix(8).enumerated()), id: \.offset) { _, line in
+                                ForEach(Array(item.bundleContents.prefix(item.previewData == nil ? 8 : 5).enumerated()), id: \.offset) { _, line in
                                     Text(line).font(.system(size: 11)).foregroundStyle(Color.secondaryText)
                                         .lineLimit(1)
                                 }
-                                if item.bundleFileCount > 8 {
-                                    Text("还有 \(item.bundleFileCount - 8) 个文件没列出来。")
+                                if item.bundleFileCount > (item.previewData == nil ? 8 : 5) {
+                                    Text("还有 \(item.bundleFileCount - (item.previewData == nil ? 8 : 5)) 个文件没列出来。")
                                         .font(.system(size: 11)).foregroundStyle(Color.secondaryText)
                                 }
                             }
@@ -1686,6 +1724,14 @@ struct LaunchHackView: View {
                         Text("这是一个文件夹，标记后夹里的文件会一起进素材清单。")
                             .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
                         Text("共 \(item.bundleFileCount) 个文件 · 总大小 \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
+                            .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
+                        Text("注意：处理时是整个文件夹 \(item.bundleFileCount) 个文件一起清零冻结，不是只处理一张图。")
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primaryText)
+                        Text(item.kind == .lottie
+                             ? "这类是广告动画包：清掉只影响广告动画的播放，不影响应用本身的功能。"
+                             : "这类是广告网页包：清掉只影响广告页面的展示，不影响应用本身的功能。")
+                            .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
+                        Text("清之前会自动备份，标错了可以在备份页还原这个应用。")
                             .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
                     } else {
                         Text("所在文件夹：\(item.folderPath.isEmpty ? "（根目录）" : item.folderPath)")
