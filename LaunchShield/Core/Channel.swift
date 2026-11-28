@@ -35,6 +35,12 @@ final class Channel {
     /// 重新读取签名配置并让底层重判路线。
     func resetRoute() { raw.resetRoute() }
 
+    /// 放掉 MCM 容器租约。长任务分批之间和进后台前调用，避免挂起时
+    /// 还握着容器锁被系统以 0xDEAD10CC 杀掉。
+    func releaseContainerLeases() {
+        raw.releaseLeases()
+    }
+
     /// 丢掉应用/共享组容器缓存（底层 5 分钟 TTL 之外的手动失效点）。
     func invalidateContainers() {
         raw.invalidateContainers()

@@ -111,6 +111,9 @@ struct ContentView: View {
                 state.startForegroundRecurrenceMonitor()
             } else if phase == .background {
                 state.stopForegroundRecurrenceMonitor()
+                // 进后台且没有批量任务在跑时，把 MCM 容器租约放掉：
+                // 挂起时还握着容器锁，会被 RunningBoard 以 0xDEAD10CC 杀掉。
+                state.releaseContainerLeasesIfIdle()
             }
         }
         .onAppear {

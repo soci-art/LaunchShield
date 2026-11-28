@@ -804,6 +804,39 @@ final class AppState: ObservableObject {
     /// 免得和扫描抢文件通道（真机上两件事撞一起，扫描会慢 10% 左右）。
     var backgroundWorkActive = false
 
+    /// 长任务（批量还原/清零）的前台保护：关掉自动锁屏，并向系统要一点
+    /// 后台时间；到期就在文件/批次边界停下，不硬撑到被 RunningBoard 以
+    /// 0xDEAD10CC（挂起时仍持有容器锁）杀掉。
+    private var longOperationTask: UIBackgroundTaskIdentifier = .invalid
+    private var longOperationExpired = false
+
+    private func beginLongOperation(_ name: String) {
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = true }
+        longOperationExpired = false
+        guard longOperationTask == .invalid else { return }
+        longOperationTask = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            guard let self else { return }
+            self.longOperationExpired = true
+            self.log("系统要收回后台时间：\(name) 会在当前文件后停下，回来再继续", .warning)
+        }
+    }
+
+    private func endLongOperation() {
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+        if longOperationTask != .invalid {
+            UIApplication.shared.endBackgroundTask(longOperationTask)
+            longOperationTask = .invalid
+        }
+        longOperationExpired = false
+    }
+
+    /// 进后台且没有任务在跑时放掉容器租约——这是 0xDEAD10CC 的直接触发点。
+    func releaseContainerLeasesIfIdle() {
+        guard !isBusy else { return }
+        channel.releaseContainerLeases()
+        log("已释放容器租约（进后台、没有任务在跑）", .info)
+    }
+
     /// App 在前台时启动：先静默复查一次，之后每 5 秒复查
     /// 一次已冻结文件的状态，哪个文件又变大了，复发计数和
     /// 主页「一键冻结已复发」按钮立刻跟着变，不用重扫、
@@ -2099,6 +2132,7 @@ final class AppState: ObservableObject {
         workProgress = WorkProgress(label: "去除中", done: 0,
                                     total: targets.count, detail: nil)
         log("开始清零：\(targets.count) 个文件，逐个先备份再截断", .notice)
+        beginLongOperation("批量清零")
 
         work.async {
             self.reportWorkProgress(label: "去除中", done: 0, total: targets.count)
@@ -2110,6 +2144,7 @@ final class AppState: ObservableObject {
             var freezePace = 0
             var newBackups: [BackupRecord] = []
             var newRecipes: [Recipe] = []
+            var paused = false
             // 同一个文件在这次清零里要被问三次「它落在哪个容器」（备份、
             // 冻文件夹、建文件夹守护），每次都重算一遍容器比对没有意义。
             // 按路径记一次，后面直接查。
@@ -2127,6 +2162,11 @@ final class AppState: ObservableObject {
             var timeTruncate = 0.0
 
             for (index, targetFile) in targets.enumerated() {
+                if self.longOperationExpired { paused = true; break }
+                // 每 100 个放掉一批容器租约，长批量不会拖着租约被系统杀。
+                if index > 0, index % 100 == 0 {
+                    self.channel.releaseContainerLeases()
+                }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
                 // 数据库文件被所属应用常驻锁着：写尝试必然失败，还会把
                 // 界面弄出双份（构建 43 定案），直接跳过——不备份、
@@ -2382,7 +2422,12 @@ final class AppState: ObservableObject {
                     self.scanTargets = []
                 }
                 self.checkRecipes(silent: true)
-                self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
+                self.endLongOperation()
+                if paused {
+                    self.presentCompletionAlert("已暂停：系统收回了后台时间，已经清掉 \(done) 个文件。回到前台后再点「开始去除广告」，会把剩下的再清一遍。")
+                } else {
+                    self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
+                }
             }
         }
     }
@@ -2396,7 +2441,7 @@ final class AppState: ObservableObject {
             alertText = "还没有备份可以还原。"
             return
         }
-        performRestore(records)
+        performRestore(records, resumable: true)
     }
 
     /// 批量还原选中的备份：只还原选中里属于「原件」的那几份
@@ -2418,7 +2463,7 @@ final class AppState: ObservableObject {
         error.localizedDescription.contains("原来的位置已经不存在")
     }
 
-    private func performRestore(_ records: [BackupRecord]) {
+    private func performRestore(_ records: [BackupRecord], resumable: Bool = false) {
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         let records = records.filter { !isWhitelisted($0.bundleID) }
         guard !records.isEmpty else {
@@ -2426,6 +2471,7 @@ final class AppState: ObservableObject {
             return
         }
         isBusy = true
+        beginLongOperation("批量还原")
         busyText = "正在还原 \(records.count) 个文件…"
         workProgress = WorkProgress(label: "正在还原备份", done: 0, total: records.count, detail: nil)
         log("开始还原：\(records.count) 个备份，逐个写回并核对 MD5", .notice)
@@ -2435,6 +2481,15 @@ final class AppState: ObservableObject {
             var failures: [String] = []
             var goneFiles: [String] = []
             var skippedDB = 0
+            var paused = false
+            // 分批续跑：上次还原到一半被系统杀掉时，游标还留着；这次从
+            // 下一条接着来，不用把几千个备份从头再写一遍。
+            var startIndex = 0
+            if resumable, let saved = UserDefaults.standard.string(forKey: "ls.restoreCursorID"),
+               let idx = records.firstIndex(where: { $0.id.uuidString == saved }), idx + 1 < records.count {
+                startIndex = idx + 1
+                self.log("接着上次的进度还原：从第 \(startIndex + 1) / \(records.count) 个继续", .notice)
+            }
             // 文件夹冻着的话先解开，还原才算全套撤销；共享组也按记录里的 groupID 定位。
             let roots = Set(records.compactMap { self.channel.rootPath(bundleID: $0.bundleID, groupID: $0.groupID) })
             for root in roots {
@@ -2452,8 +2507,14 @@ final class AppState: ObservableObject {
                     }
                 }
             }
-            var processed = 0
-            for record in records {
+            var processed = startIndex
+            for record in records[startIndex...] {
+                if self.longOperationExpired { paused = true; break }
+                // 每 40 个一批：放掉容器租约。挂起时不会拖着几十个 MCM
+                // 租约被杀，重启后也能接着跑。
+                if processed > startIndex, processed % 40 == 0 {
+                    self.channel.releaseContainerLeases()
+                }
                 let fileName = (record.relativePath as NSString).lastPathComponent
                 DispatchQueue.main.async {
                     self.workProgress = WorkProgress(label: "正在还原备份", done: processed,
@@ -2483,8 +2544,13 @@ final class AppState: ObservableObject {
                     }
                 }
                 processed += 1
+                if processed % 40 == 0 {
+                    UserDefaults.standard.set(record.id.uuidString, forKey: "ls.restoreCursorID")
+                }
             }
             DispatchQueue.main.async {
+                self.endLongOperation()
+                if !paused { UserDefaults.standard.removeObject(forKey: "ls.restoreCursorID") }
                 self.isBusy = false
                 self.busyText = ""
                 self.workProgress = nil
@@ -2506,7 +2572,11 @@ final class AppState: ObservableObject {
                     completionText = textParts.joined(separator: "；") + "。" + dbNote
                 }
                 self.checkRecipes(silent: true)
-                self.presentCompletionAlert(completionText)
+                if paused {
+                    self.presentCompletionAlert("已暂停：系统收回了后台时间，已还原 \(restored) 个。回到前台后再点「还原全部」，会接着上次的进度继续。")
+                } else {
+                    self.presentCompletionAlert(completionText)
+                }
             }
         }
     }

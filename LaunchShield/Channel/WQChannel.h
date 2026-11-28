@@ -79,6 +79,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)resetRoute;
 /// 丢掉内存里的应用/共享组容器列表，下次查询重新枚举。
 - (void)invalidateContainers;
+/// 放掉所有 MCM 容器租约（长任务分批之间、进后台前调用）。
+- (void)releaseLeases;
 
 /// Every app data container (the container manager's class 2).
 - (NSArray<WQAppContainer *> *)appContainers;

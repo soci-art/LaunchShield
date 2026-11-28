@@ -41,6 +41,7 @@
 - (BOOL)activate:(NSString **)error;
 @end
 
+static NSMutableDictionary<NSString *, MCMRetainedLease *> *MCMActiveLeases(void);
 
 @implementation WQOp
 
@@ -183,6 +184,17 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
             return NO;
     }
     return NO;
+}
+
+- (void)releaseLeases
+{
+    NSMutableDictionary *leases = MCMActiveLeases();
+    @synchronized (leases) {
+        // 把 MCM 租约全部放掉。长任务（还原/清零）跨几十个容器连续跑时，
+        // 这些租约会一直攒着；应用一被挂起，系统会以 0xDEAD10CC
+        //（挂起时仍持有文件/容器锁）把进程杀掉。
+        [leases removeAllObjects];
+    }
 }
 
 - (void)invalidateContainers
