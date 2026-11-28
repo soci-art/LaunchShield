@@ -296,7 +296,7 @@ struct LogPreview: View {
         // 238 = 上下边距 32 + 4 条 ×（消息最多 2 行 30 + 间隔 3
         // + 时间 11）+ 条间隔 30；消息在预览里最多 2 行，全文去
         // 日志页看。这样不管进来什么日志，卡片一样高。
-        .frame(maxWidth: .infinity, height: 238, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 238, maxHeight: 238, alignment: .topLeading)
         .panel()
     }
 }
