@@ -732,6 +732,8 @@ private final class LaunchHackModel: ObservableObject {
             var timeDecode = 0.0
             var timeVideo = 0.0
             var timeData = 0.0
+            var timeMatch = 0.0
+            var timeMD5 = 0.0
             var timeBundle = 0.0
             var galleryPool: [LaunchHackGalleryItem] = []
             var dynamicPool: [LaunchHackGalleryItem] = []
@@ -1029,6 +1031,7 @@ private final class LaunchHackModel: ObservableObject {
                             })
                         }
                     }
+                    let matchStartedAt = Date().timeIntervalSince1970
                     let matchingConfigs = configEvidence.filter {
                         !LaunchHackContentAnalyzer.resourceMatchReasons(relative, evidence: $0).isEmpty
                     }
@@ -1044,8 +1047,11 @@ private final class LaunchHackModel: ObservableObject {
                             })
                         }
                     }
+                    timeMatch += Date().timeIntervalSince1970 - matchStartedAt
                     guard score >= 40 else { continue }
+                    let md5StartedAt = Date().timeIntervalSince1970
                     let md5 = file.size <= 32 * 1024 * 1024 ? try? channel.md5(file.path) : nil
+                    timeMD5 += Date().timeIntervalSince1970 - md5StartedAt
                     matches.append(LaunchHackCandidate(bundleID: target.bundleID,
                         groupID: target.groupID, appName: target.appName,
                         relativePath: relative, size: file.size, modifiedAt: file.modified,
@@ -1167,7 +1173,7 @@ private final class LaunchHackModel: ObservableObject {
                 self.onLog?(statusText, failures.isEmpty ? .success : .warning)
                 let scanElapsed = Date().timeIntervalSince1970 - scanStartedAt
                 func sec(_ value: Double) -> String { String(format: "%.1f", value) }
-                self.onLog?("LaunchHack 扫描耗时 \(sec(scanElapsed)) 秒：盘点 \(sec(timePlan))、配置 \(sec(timeConfig))、图片头 \(sec(timeInspect))、解码 \(sec(timeDecode))、视频 \(sec(timeVideo))、数据线 \(sec(timeData))、成套 \(sec(timeBundle))", .info)
+                self.onLog?("LaunchHack 扫描耗时 \(sec(scanElapsed)) 秒：盘点 \(sec(timePlan))、配置 \(sec(timeConfig))、图片头 \(sec(timeInspect))、解码 \(sec(timeDecode))、视频 \(sec(timeVideo))、数据线 \(sec(timeData))（匹配 \(sec(timeMatch))、md5 \(sec(timeMD5))）、成套 \(sec(timeBundle))", .info)
                 self.onLog?("LaunchHack 扫描量：文件 \(totalWork) 个，实解码图片 \(decodedImages) 张、视频 \(videoCount) 个，已处理 \(processed) 个", .info)
                 self.onLog?("LaunchHack 机器数据（只上传不展示）：按证据命中 \(dataCount) 项", .info)
                 if !galleryPool.isEmpty || smallSkipped > 0 {
