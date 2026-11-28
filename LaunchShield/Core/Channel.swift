@@ -35,14 +35,24 @@ final class Channel {
     /// 重新读取签名配置并让底层重判路线。
     func resetRoute() { raw.resetRoute() }
 
-    func containers() -> [ContainerInfo] {
-        raw.appContainers().map {
+    /// 丢掉应用/共享组容器缓存（底层 5 分钟 TTL 之外的手动失效点）。
+    func invalidateContainers() {
+        raw.invalidateContainers()
+        rootCacheLock.lock()
+        rootCache.removeAll()
+        rootCacheLock.unlock()
+    }
+
+    func containers(force: Bool = false) -> [ContainerInfo] {
+        if force { invalidateContainers() }
+        return raw.appContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "")
         }
     }
 
-    func groupContainers() -> [ContainerInfo] {
-        raw.groupContainers().map {
+    func groupContainers(force: Bool = false) -> [ContainerInfo] {
+        if force { invalidateContainers() }
+        return raw.groupContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "", isGroup: true)
         }
     }
@@ -60,11 +70,29 @@ final class Channel {
     /// 没有组标识的是应用自己容器里的文件。组容器不在应用容器登记里，
     /// 只能从组容器列表里按组标识对。
     func rootPath(bundleID: String, groupID: String?) -> String? {
+        // 配方复查每 5 秒、每条配方都要定位一次；容器列表本身有 5 分钟
+        // 缓存，这里再把「标识 → 根路径」记住，免得每次都在几百条里线性找。
+        let key = bundleID + "\n" + (groupID ?? "")
+        let now = Date().timeIntervalSince1970
+        rootCacheLock.lock()
+        let cached = rootCache[key]
+        rootCacheLock.unlock()
+        if let cached, now - cached.at < 300 { return cached.path }
+
+        let value: String?
         if let groupID {
-            return groupContainers().first { $0.bundleID == groupID }?.path
+            value = groupContainers().first { $0.bundleID == groupID }?.path
+        } else {
+            value = containerPath(for: bundleID)
         }
-        return containerPath(for: bundleID)
+        rootCacheLock.lock()
+        rootCache[key] = (path: value, at: now)
+        rootCacheLock.unlock()
+        return value
     }
+
+    private let rootCacheLock = NSLock()
+    private var rootCache: [String: (path: String?, at: TimeInterval)] = [:]
 
     func children(of path: String) throws -> [FileItem] {
         let op = raw.listDirectory(path)

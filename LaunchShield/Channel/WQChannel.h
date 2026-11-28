@@ -77,6 +77,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Forgets the cached route so the next query re-reads the signed profile.
 - (void)resetRoute;
+/// 丢掉内存里的应用/共享组容器列表，下次查询重新枚举。
+- (void)invalidateContainers;
 
 /// Every app data container (the container manager's class 2).
 - (NSArray<WQAppContainer *> *)appContainers;

@@ -185,6 +185,16 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     return NO;
 }
 
+- (void)invalidateContainers
+{
+    _containers = nil;
+    _containersAt = 0;
+    _containersLoaded = NO;
+    _groupContainers = nil;
+    _groupContainersAt = 0;
+    _groupContainersLoaded = NO;
+}
+
 - (void)resetRoute
 {
     wq_route_reset();
@@ -604,7 +614,7 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
 - (NSArray<WQAppContainer *> *)appContainers
 {
     NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
-    if (_containersLoaded && now - _containersAt < 30) return _containers;
+    if (_containersLoaded && now - _containersAt < 300) return _containers;
 
     // Primary: the original scan machinery over both container roots (asks
     // the container manager every class, then the LaunchServices database,
@@ -702,7 +712,7 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
 - (NSArray<WQAppContainer *> *)groupContainers
 {
     NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
-    if (_groupContainersLoaded && now - _groupContainersAt < 30) return _groupContainers;
+    if (_groupContainersLoaded && now - _groupContainersAt < 300) return _groupContainers;
 
     // Shared App Group containers: the metadata plist's identifier IS the
     // group id (e.g. group.com.example.app), which is what we label by.

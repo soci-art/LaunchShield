@@ -83,9 +83,9 @@ struct AppPickerView: View {
         }
         .appAlert(state)
         .onAppear {
-            if state.containers.isEmpty {
-                state.refreshContainers()
-            }
+            // 打开选择页就强制刷一次：容器列表现在有 5 分钟缓存，
+            // 不强制的话，刚装/刚删的应用要等缓存过期才看得到。
+            state.refreshContainers(force: true)
         }
     }
 

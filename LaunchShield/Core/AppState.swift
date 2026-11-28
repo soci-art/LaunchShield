@@ -44,6 +44,35 @@ struct LaunchHackContentEvidence {
     let sourcePath: String
     let urls: [String]
     let hasAdSignals: Bool
+    /// 预先算好的匹配键：URL 路径文件名（编码/解码两种拼写、去扩展名、小写）
+    /// 和 URL 的 MD5。每个数据文件都要跟每条证据比对，以前是每个文件把
+    /// 每条 URL 重新 URLComponents 解析 + 算一遍 MD5，百万级操作；现在
+    /// 每条证据只算一次，文件侧只做集合查询。
+    let nameStems: Set<String>
+    let digests: Set<String>
+
+    init(sourcePath: String, urls: [String], hasAdSignals: Bool) {
+        self.sourcePath = sourcePath
+        self.urls = urls
+        self.hasAdSignals = hasAdSignals
+        var stems = Set<String>()
+        var hashes = Set<String>()
+        for url in urls {
+            if let component = URLComponents(string: url),
+               let last = component.percentEncodedPath.split(separator: "/").last {
+                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
+                stems.insert(encodedName)
+                if let decoded = encodedName.removingPercentEncoding {
+                    stems.insert(decoded.lowercased())
+                }
+            }
+            for digest in LocalADBlockRule.digests(for: url) {
+                hashes.insert(digest)
+            }
+        }
+        self.nameStems = stems
+        self.digests = hashes
+    }
 }
 
 /// 配置内容分析与证据 URL 脱敏（去掉 query 与 fragment，避免 token、
@@ -102,18 +131,11 @@ enum LaunchHackContentAnalyzer {
         guard !name.isEmpty else { return [] }
 
         var reasons: [String] = []
-        for url in evidence.urls {
-            if let component = URLComponents(string: url),
-               let last = component.percentEncodedPath.split(separator: "/").last {
-                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
-                let decodedName = encodedName.removingPercentEncoding?.lowercased() ?? encodedName
-                if name == encodedName || name == decodedName {
-                    reasons.append("本地文件名与配置 URL 路径文件名一致")
-                }
-            }
-            if LocalADBlockRule.digests(for: url).contains(name) {
-                reasons.append("本地文件名与配置 URL 的 MD5 对应")
-            }
+        if evidence.nameStems.contains(name) {
+            reasons.append("本地文件名与配置 URL 路径文件名一致")
+        }
+        if evidence.digests.contains(name) {
+            reasons.append("本地文件名与配置 URL 的 MD5 对应")
         }
         return Array(Set(reasons)).sorted()
     }
@@ -773,6 +795,15 @@ final class AppState: ObservableObject {
 
     private var foregroundRecurrenceTimer: Timer?
 
+    /// 容器刷新单飞：同一时刻只跑一份枚举，后到的 completion 挂上去。
+    private let containerRefreshLock = NSLock()
+    private var containerRefreshInFlight = false
+    private var containerRefreshWaiters: [() -> Void] = []
+
+    /// LaunchHack 这类长任务在跑时置真，前台 5 秒复查先让路，
+    /// 免得和扫描抢文件通道（真机上两件事撞一起，扫描会慢 10% 左右）。
+    var backgroundWorkActive = false
+
     /// App 在前台时启动：先静默复查一次，之后每 5 秒复查
     /// 一次已冻结文件的状态，哪个文件又变大了，复发计数和
     /// 主页「一键冻结已复发」按钮立刻跟着变，不用重扫、
@@ -781,7 +812,7 @@ final class AppState: ObservableObject {
         stopForegroundRecurrenceMonitor()
         checkRecipes(silent: true)
         let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            guard let self, !self.isBusy else { return }
+            guard let self, !self.isBusy, !self.backgroundWorkActive else { return }
             self.checkRecipes(silent: true)
         }
         foregroundRecurrenceTimer = timer
@@ -1277,15 +1308,26 @@ final class AppState: ObservableObject {
 
     // MARK: - Containers and target
 
-    func refreshContainers(completion: (() -> Void)? = nil) {
+    func refreshContainers(force: Bool = false, completion: (() -> Void)? = nil) {
         guard channel.isAvailable else {
             containers = []
             completion?()
             return
         }
+        // 单飞：启动时可能有两处同时要刷新，以前是两份全盘枚举并发跑，
+        // 各花两分钟还互相抢 I/O；后来的请求挂到这一次的结果上。
+        containerRefreshLock.lock()
+        if containerRefreshInFlight {
+            if let completion { containerRefreshWaiters.append(completion) }
+            containerRefreshLock.unlock()
+            return
+        }
+        containerRefreshInFlight = true
+        containerRefreshLock.unlock()
+
         log("诊断[容器] 开始刷新：route=\(channel.routeName)，detail=\(channel.routeDetail)")
         work.async {
-            let all = self.channel.containers()
+            let all = self.channel.containers(force: force)
             // 把自己从容器列表里拿掉：选择应用、一键勾选、扫描、找广告、
             // 文件工具、守护补扫的范围全从这份列表来，一处排除处处生效。
             let list = all.filter { $0.bundleID != AppState.ownBundleID }
@@ -1304,7 +1346,13 @@ final class AppState: ObservableObject {
                 }
                 // 容器到位后，把重启恢复的 LaunchHack 结果补进素材清单。
                 self.refreshLaunchHackTargets()
+                self.containerRefreshLock.lock()
+                self.containerRefreshInFlight = false
+                let waiters = self.containerRefreshWaiters
+                self.containerRefreshWaiters = []
+                self.containerRefreshLock.unlock()
                 completion?()
+                for waiter in waiters { waiter() }
             }
         }
     }
