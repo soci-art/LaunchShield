@@ -412,6 +412,8 @@ struct BackupRecord: Codable, Identifiable, Hashable {
     let source: String
     /// Exact source identity/version captured before backup; nil only for legacy records.
     var sourceVersion: ChannelFileVersion? = nil
+    /// "blob" = 内容寻址备份（localFileName 是 md5）；nil = 旧版一文件一目录。
+    var storageKind: String? = nil
 
     var sizeText: String { Format.bytes(originalSize) }
     var shortMD5: String { String(md5.prefix(8)) }

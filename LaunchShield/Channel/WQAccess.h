@@ -133,6 +133,17 @@ BOOL wq_create_file_from(NSString *path, NSString *source, NSString *_Nullable *
 // Same-file aliases are refused; failed streaming leaves the destination intact.
 BOOL wq_copy_to_local(NSString *path, NSString *dest, NSString *_Nullable *_Nullable errorText);
 
+// Clone `source` onto `path` with APFS copy-on-write: no data pages are
+// dirtied, so this does not consume the app's disk-write budget.
+// 1 = cloned, 0 = this file system cannot clone (caller must stream), -1 = failed.
+// `expected`, when given, must still match the target before anything is written.
+int wq_clone_from_file(NSString *path, NSString *source,
+                       NSDictionary<NSString *, NSNumber *> *_Nullable expected);
+
+// Drops every cached sandbox extension handle, so a suspended process does not
+// hold system resources (0xDEAD10CC).
+void wq_release_grants(void);
+
 // When Unix permissions (not the sandbox) keep this app out of `path`: an
 // explanation for the user; nil if the owner and mode allow it.
 NSString *_Nullable wq_permission_hint(NSString *path, BOOL forWriting);

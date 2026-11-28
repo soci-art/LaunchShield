@@ -33,38 +33,47 @@ struct BackupManager {
         guard Self.isSafeFileName(fileName) else {
             throw ChannelFailure("备份文件名不安全，已取消备份")
         }
-        let directory = store.backupDirectoryURL(for: id)
+        let staging = store.backupRoot.appendingPathComponent(".staging-\(id.uuidString)", isDirectory: true)
+        let local = staging.appendingPathComponent(fileName)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Self.validateBackupDirectory(directory, root: store.backupRoot)
-        } catch {
-            throw ChannelFailure("建备份文件夹失败：\(error.localizedDescription)")
-        }
-        let local = directory.appendingPathComponent(fileName)
-        do {
-            try channel.copyToLocal(path: path, destination: local.path)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            try Self.validateBackupDirectory(staging, root: store.backupRoot)
+            // APFS clone 优先：与源共享数据块，不产生数据写入（不占每天
+            // 1 GB 的写入配额）。克隆后截断源文件也不影响备份字节。
+            let cloneResult = channel.cloneToPath(local.path, from: path, expectingVersion: nil)
+            if cloneResult < 0 { throw ChannelFailure("备份复制失败") }
+            if cloneResult == 0 {
+                try channel.copyToLocal(path: path, destination: local.path)
+                WriteBudget.noteStreamed(Int64(item.size))
+            }
             try Self.validateLocalBackup(local, expectedSize: item.size)
             let copiedMD5 = try BackupManager.md5(of: local)
-            let sourceMD5 = try channel.md5(path)
             let finalVersion = try channel.fileVersion(path)
             guard finalVersion == sourceVersion else { throw ChannelFailure("备份期间目标文件身份或内容发生变化，已放弃这次备份") }
-            guard copiedMD5 == sourceMD5 else {
-                throw ChannelFailure("备份校验不一致，已放弃这次备份（没有改动目标文件）")
+            if cloneResult == 0 {
+                let sourceMD5 = try channel.md5(path)
+                guard copiedMD5 == sourceMD5 else {
+                    throw ChannelFailure("备份校验不一致，已放弃这次备份（没有改动目标文件）")
+                }
             }
+            // 内容寻址：同 MD5 已存在就复用，不重复占空间。
+            try store.installBlob(from: local, md5: copiedMD5)
+            try? FileManager.default.removeItem(at: staging)
             var record = BackupRecord(id: id,
                                        bundleID: bundleID,
                                        groupID: groupID,
                                        appName: appName,
                                        relativePath: relativePath,
-                                       localFileName: fileName,
+                                       localFileName: copiedMD5,
                                        originalSize: item.size,
-                                       md5: sourceMD5,
+                                       md5: copiedMD5,
                                        createdAt: Date(),
                                        source: source)
             record.sourceVersion = sourceVersion
+            record.storageKind = "blob"
             return record
         } catch {
-            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: staging)
             if let failure = error as? ChannelFailure { throw failure }
             throw ChannelFailure("备份失败：\(error.localizedDescription)")
         }
@@ -75,9 +84,10 @@ struct BackupManager {
     /// the restore operation fails.
     @discardableResult
     func restore(_ record: BackupRecord, container: String, channel: Channel) throws -> String {
+        let isBlobRecord = record.storageKind == "blob"
         guard Self.isSafeRelativePath(record.relativePath),
               Self.isSafeFileName(record.localFileName),
-              record.localFileName == (record.relativePath as NSString).lastPathComponent,
+              isBlobRecord || record.localFileName == (record.relativePath as NSString).lastPathComponent,
               record.md5.count == 32,
               record.md5.allSatisfy({ $0.isHexDigit }) else {
             throw ChannelFailure("备份记录不完整或路径不安全，拒绝恢复")
@@ -90,13 +100,22 @@ struct BackupManager {
             throw ChannelFailure("备份记录与目标容器不匹配，拒绝恢复")
         }
 
-        let directory = store.backupDirectoryURL(for: record.id)
-        let local = store.backupFileURL(for: record)
-        do {
-            try Self.validateBackupDirectory(directory, root: store.backupRoot)
-            try Self.validateLocalBackup(local, expectedSize: record.originalSize)
-        } catch {
-            throw ChannelFailure("备份文件校验失败，未改动目标：\(error.localizedDescription)")
+        // 新版是内容寻址（blob），旧版是「一条记录一个目录」；两种都认。
+        let local: URL
+        if let blob = store.existingBlob(for: record.md5) {
+            local = blob
+            do { try Self.validateLocalBackup(local, expectedSize: record.originalSize) }
+            catch { throw ChannelFailure("备份文件校验失败，未改动目标：\(error.localizedDescription)") }
+        } else {
+            let directory = store.backupDirectoryURL(for: record.id)
+            let legacy = store.backupFileURL(for: record)
+            do {
+                try Self.validateBackupDirectory(directory, root: store.backupRoot)
+                try Self.validateLocalBackup(legacy, expectedSize: record.originalSize)
+            } catch {
+                throw ChannelFailure("备份文件校验失败，未改动目标：\(error.localizedDescription)")
+            }
+            local = legacy
         }
         let backupMD5 = try BackupManager.md5(of: local)
         guard backupMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
@@ -121,6 +140,12 @@ struct BackupManager {
                 throw ChannelFailure("原来的位置已经不存在了（文件夹已被应用删掉），备份写不回去")
             }
         }
+        // 内容已经和备份一致：直接跳过，一个字节都不写（不占写入配额）。
+        if let existing, existing.size == record.originalSize,
+           let currentDigest = try? channel.md5(target),
+           currentDigest.caseInsensitiveCompare(record.md5) == .orderedSame {
+            return "内容已与备份一致，跳过写回"
+        }
 
         // Preserve the current target before overwriting it. If the write or
         // post-write verification fails, put these exact bytes back.
@@ -136,7 +161,12 @@ struct BackupManager {
                                                         withIntermediateDirectories: true)
                 try Self.validateBackupDirectory(rollbackDirectory, root: store.backupRoot)
                 let snapshot = rollbackDirectory.appendingPathComponent("before-restore")
-                try channel.copyToLocal(path: target, destination: snapshot.path)
+                let snapshotClone = channel.cloneToPath(snapshot.path, from: target, expectingVersion: nil)
+                if snapshotClone < 0 { throw ChannelFailure("恢复前快照失败") }
+                if snapshotClone == 0 {
+                    try channel.copyToLocal(path: target, destination: snapshot.path)
+                    WriteBudget.noteStreamed(Int64(existing.size))
+                }
                 try Self.validateLocalBackup(snapshot, expectedSize: existing.size)
                 let sourceDigest = try channel.md5(target)
                 let copiedDigest = try Self.md5(of: snapshot)
@@ -161,7 +191,19 @@ struct BackupManager {
             if wasImmutable {
                 try channel.setImmutable(target, false)
             }
-            try channel.restore(path: target, from: local.path, matching: existingVersion, expectedMD5: previousMD5)
+            // 内容没变过才克隆；clone 不产生数据写入，写入配额几乎不动。
+            if let previousMD5 {
+                let currentDigest = try channel.md5(target)
+                guard currentDigest.caseInsensitiveCompare(previousMD5) == .orderedSame else {
+                    throw ChannelFailure("目标文件内容在写回前发生变化，已取消恢复")
+                }
+            }
+            let writeClone = channel.cloneToPath(target, from: local.path, expectingVersion: existingVersion)
+            if writeClone < 0 { throw ChannelFailure("写回失败") }
+            if writeClone == 0 {
+                try channel.restore(path: target, from: local.path, matching: existingVersion, expectedMD5: previousMD5)
+                WriteBudget.noteStreamed(Int64(record.originalSize))
+            }
             appliedVersion = try channel.fileVersion(target)
             let restored = try channel.md5(target)
             guard restored.caseInsensitiveCompare(record.md5) == .orderedSame else {

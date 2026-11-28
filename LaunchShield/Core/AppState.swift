@@ -834,7 +834,8 @@ final class AppState: ObservableObject {
     func releaseContainerLeasesIfIdle() {
         guard !isBusy else { return }
         channel.releaseContainerLeases()
-        log("已释放容器租约（进后台、没有任务在跑）", .info)
+        channel.releaseGrants()
+        log("已释放容器租约与沙盒句柄（进后台、没有任务在跑）", .info)
     }
 
     /// App 在前台时启动：先静默复查一次，之后每 5 秒复查
@@ -2166,6 +2167,12 @@ final class AppState: ObservableObject {
                 // 每 100 个放掉一批容器租约，长批量不会拖着租约被系统杀。
                 if index > 0, index % 100 == 0 {
                     self.channel.releaseContainerLeases()
+                    self.channel.releaseGrants()
+                    if WriteBudget.exhausted {
+                        paused = true
+                        self.log("今天的写入额度已用完：清零停在文件边界，下次继续", .warning)
+                        break
+                    }
                 }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
                 // 数据库文件被所属应用常驻锁着：写尝试必然失败，还会把
@@ -2424,7 +2431,7 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    self.presentCompletionAlert("已暂停：系统收回了后台时间，已经清掉 \(done) 个文件。回到前台后再点「开始去除广告」，会把剩下的再清一遍。")
+                    self.presentCompletionAlert("已暂停：系统收回了后台时间或写满了当天的写入额度，已经清掉 \(done) 个文件。回到前台后再点「开始去除广告」，会把剩下的再清一遍。")
                 } else {
                     self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
                 }
@@ -2514,6 +2521,12 @@ final class AppState: ObservableObject {
                 // 租约被杀，重启后也能接着跑。
                 if processed > startIndex, processed % 40 == 0 {
                     self.channel.releaseContainerLeases()
+                    self.channel.releaseGrants()
+                    if WriteBudget.exhausted {
+                        paused = true
+                        self.log("今天的写入额度已用完：还原停在文件边界，下次继续", .warning)
+                        break
+                    }
                 }
                 let fileName = (record.relativePath as NSString).lastPathComponent
                 DispatchQueue.main.async {
@@ -2573,7 +2586,7 @@ final class AppState: ObservableObject {
                 }
                 self.checkRecipes(silent: true)
                 if paused {
-                    self.presentCompletionAlert("已暂停：系统收回了后台时间，已还原 \(restored) 个。回到前台后再点「还原全部」，会接着上次的进度继续。")
+                    self.presentCompletionAlert("已暂停：系统收回了后台时间或写满了当天的写入额度，已还原 \(restored) 个。回到前台后再点「还原全部」，会接着上次的进度继续。")
                 } else {
                     self.presentCompletionAlert(completionText)
                 }
@@ -2749,6 +2762,7 @@ final class AppState: ObservableObject {
                     let previous = self.store.file.backups
                     self.store.file.backups.removeAll { deletableIDs.contains($0.id) }
                     if self.store.save() {
+                        self.store.collectGarbageBlobs()
                         var failedDirs = 0
                         for record in toDelete {
                             do {

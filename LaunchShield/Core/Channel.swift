@@ -41,6 +41,16 @@ final class Channel {
         raw.releaseLeases()
     }
 
+    func releaseGrants() {
+        raw.releaseGrants()
+    }
+
+    /// 用 APFS clone 把源文件写到目标路径：不产生数据写入（不占
+    /// 每天 1 GB 的写入配额）。返回 1 成功、0 不支持、-1 失败。
+    func cloneToPath(_ path: String, from source: String, expectingVersion: ChannelFileVersion?) -> Int32 {
+        raw.cloneFromLocalFile(path, source: source, expectingVersion: expectingVersion?.channelValues)
+    }
+
     /// 丢掉应用/共享组容器缓存（底层 5 分钟 TTL 之外的手动失效点）。
     func invalidateContainers() {
         raw.invalidateContainers()

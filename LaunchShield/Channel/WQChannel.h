@@ -81,6 +81,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)invalidateContainers;
 /// 放掉所有 MCM 容器租约（长任务分批之间、进后台前调用）。
 - (void)releaseLeases;
+/// 放掉所有缓存的沙盒扩展句柄（挂起前调用，避免 0xDEAD10CC）。
+- (void)releaseGrants;
+
+/// APFS clone：1 = 已克隆，0 = 本卷不支持（调用方改流式），-1 = 失败。
+- (int)cloneFromLocalFile:(NSString *)path
+                   source:(NSString *)source
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *_Nullable)version;
 
 /// Every app data container (the container manager's class 2).
 - (NSArray<WQAppContainer *> *)appContainers;

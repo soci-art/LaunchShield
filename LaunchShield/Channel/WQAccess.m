@@ -957,6 +957,20 @@ BOOL wq_grant(NSString *path)
     return handle >= 0;
 }
 
+void wq_release_grants(void)
+{
+    NSRecursiveLock *lock = gGrantLock;
+    if (!lock) return;
+    [lock lock];
+    for (NSString *key in gGrantOrder) {
+        NSNumber *handle = gGrants[key];
+        if (handle) wq_release_handle(handle.longLongValue);
+    }
+    [gGrants removeAllObjects];
+    [gGrantOrder removeAllObjects];
+    [lock unlock];
+}
+
 BOOL wq_probe_channel(NSString **errorText)
 {
     // This is the same directory the file browser must enumerate. A successful
@@ -1850,6 +1864,61 @@ BOOL wq_copy_to_local(NSString *path, NSString *dest, NSString **errorText)
     if (!ok) unlinkat(parent, stage.fileSystemRepresentation, 0);
     close(parent);
     return ok;
+}
+
+int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *, NSNumber *> *expected)
+{
+    struct stat before = {0};
+    BOOL haveBefore = wq_stat(path, &before) && S_ISREG(before.st_mode);
+    if (haveBefore && expected && ![wq_version_for_stat(&before) isEqualToDictionary:expected]) {
+        wq_log(@"clone: target changed before clone: %@", path);
+        return -1;
+    }
+    int in = wq_open(source, O_RDONLY, 0);
+    if (in < 0) {
+        wq_log(@"clone: cannot open source %@: %@", source, wq_errno(errno));
+        return -1;
+    }
+    NSString *parentPath = path.stringByDeletingLastPathComponent;
+    int parent = WQOpenDirectoryNoLinksFlags(parentPath, O_SEARCH);
+    if (parent < 0 && wq_is_denied(errno) && wq_grant(parentPath)) {
+        parent = WQOpenDirectoryNoLinksFlags(parentPath, O_SEARCH);
+    }
+    if (parent < 0) {
+        wq_log(@"clone: cannot open destination folder %@: %@", parentPath, wq_errno(errno));
+        close(in);
+        return -1;
+    }
+    NSString *leaf = path.lastPathComponent;
+    NSString *temp = [@".wq-clone-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    if (fclonefileat(in, parent, temp.fileSystemRepresentation, 0) != 0) {
+        int err = errno;
+        close(in); close(parent);
+        if (err == EXDEV || err == ENOTSUP || err == EOPNOTSUPP || err == EINVAL || err == ENOSYS)
+            return 0; // not supported here; the caller streams instead
+        wq_log(@"clone: fclonefileat failed for %@: %@", path, wq_errno(err));
+        return -1;
+    }
+    int cloned = openat(parent, temp.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat sourceStat = {0}, clonedStat = {0};
+    BOOL ok = fstat(in, &sourceStat) == 0;
+    ok = ok && cloned >= 0 && fstat(cloned, &clonedStat) == 0
+        && S_ISREG(clonedStat.st_mode) && clonedStat.st_size == sourceStat.st_size
+        && fsync(cloned) == 0;
+    if (cloned >= 0) close(cloned);
+    if (ok) {
+        ok = renameat(parent, temp.fileSystemRepresentation,
+                      parent, leaf.fileSystemRepresentation) == 0;
+    }
+    if (!ok) unlinkat(parent, temp.fileSystemRepresentation, 0);
+    if (ok) ok = fsync(parent) == 0;
+    close(in);
+    close(parent);
+    if (!ok) {
+        wq_log(@"clone: commit failed for %@: %@", path, wq_errno(errno));
+        return -1;
+    }
+    return 1;
 }
 
 // Owner, then group (primary or supplementary), then others: the first class

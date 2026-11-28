@@ -33,6 +33,9 @@ final class LibraryStore {
 
     let root: URL
     let backupRoot: URL
+    /// 内容寻址的备份字节：blobs/<md5前两位>/<md5>。同一个素材只存一份，
+    /// 还原时按记录的 md5 直接定位。
+    let blobRoot: URL
 
     private var jsonURL: URL { root.appendingPathComponent("library.json") }
     /// 备份登记用的追加日志：一条记录一行，写完即 fsync。
@@ -54,13 +57,16 @@ final class LibraryStore {
             ?? docs
         root = support.appendingPathComponent("LaunchShield", isDirectory: true)
         backupRoot = docs.appendingPathComponent("LaunchShieldBackups", isDirectory: true)
+        blobRoot = backupRoot.appendingPathComponent("blobs", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: blobRoot, withIntermediateDirectories: true)
         // 日志文件常驻：只追加/截断，不再删了重建。
         if !FileManager.default.fileExists(atPath: journalURL.path) {
             FileManager.default.createFile(atPath: journalURL.path, contents: nil)
         }
         load()
+        collectGarbageBlobs()
     }
 
     func load() {
@@ -188,6 +194,60 @@ final class LibraryStore {
         }
     }
 
+    /// blob 的目标路径（内容寻址）。
+    func blobURL(for md5: String) -> URL {
+        blobRoot
+            .appendingPathComponent(String(md5.prefix(2)), isDirectory: true)
+            .appendingPathComponent(md5)
+    }
+
+    /// 已存在的 blob；没有就 nil（老备份走 legacy 路径）。
+    func existingBlob(for md5: String) -> URL? {
+        let url = blobURL(for: md5)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 把临时文件落成 blob：同 md5 已存在就丢弃临时文件；否则移动过去
+    ///（rename，不产生数据写入）。
+    func installBlob(from temp: URL, md5: String) throws {
+        let destination = blobURL(for: md5)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        try FileManager.default.moveItem(at: temp, to: destination)
+    }
+
+    /// 删掉没有任何记录引用的 blob（启动时和删除备份后跑一次）。
+    func collectGarbageBlobs() {
+        lock.lock()
+        let referenced = Set(file.backups.compactMap { record -> String? in
+            record.storageKind == "blob" ? record.localFileName : nil
+        })
+        lock.unlock()
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: blobRoot,
+                                                                        includingPropertiesForKeys: nil) else { return }
+        for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: folder,
+                                                                           includingPropertiesForKeys: nil) else { continue }
+            for file in files {
+                let name = file.lastPathComponent
+                if !referenced.contains(name) {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+            if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+                try? FileManager.default.removeItem(at: folder)
+            }
+        }
+    }
+
     func backupFileURL(for record: BackupRecord) -> URL {
         backupRoot
             .appendingPathComponent(record.id.uuidString, isDirectory: true)
@@ -196,5 +256,38 @@ final class LibraryStore {
 
     func backupDirectoryURL(for id: UUID) -> URL {
         backupRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+}
+
+
+/// 每天的真实流式写入账本（clone 不计）。iOS 对每个应用有约 1 GB/24h 的
+/// 写入配额，超了会被 RunningBoard 以 bug_type 145 杀掉；这里把上限压到
+/// 300 MB，留足余量，到线就在文件边界暂停、下次继续。
+enum WriteBudget {
+    static let dailyLimit = 300 * 1024 * 1024
+    private static let lock = NSLock()
+
+    private static func rollIfNeeded() {
+        let day = String(Int(Date().timeIntervalSince1970 / 86400))
+        if UserDefaults.standard.string(forKey: "ls.writeBudgetDay") != day {
+            UserDefaults.standard.set(day, forKey: "ls.writeBudgetDay")
+            UserDefaults.standard.set(0, forKey: "ls.writeBudgetBytes")
+        }
+    }
+
+    static func noteStreamed(_ bytes: Int64) {
+        guard bytes > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        rollIfNeeded()
+        let used = UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes")
+        UserDefaults.standard.set(used + Int(bytes), forKey: "ls.writeBudgetBytes")
+    }
+
+    static var exhausted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        rollIfNeeded()
+        return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= dailyLimit
     }
 }

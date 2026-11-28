@@ -197,6 +197,18 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     }
 }
 
+- (void)releaseGrants
+{
+    wq_release_grants();
+}
+
+- (int)cloneFromLocalFile:(NSString *)path
+                   source:(NSString *)source
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version
+{
+    return wq_clone_from_file(path, source, version);
+}
+
 - (void)invalidateContainers
 {
     _containers = nil;
