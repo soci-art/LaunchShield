@@ -44,35 +44,6 @@ struct LaunchHackContentEvidence {
     let sourcePath: String
     let urls: [String]
     let hasAdSignals: Bool
-    /// 预先算好的匹配键：URL 路径文件名（编码/解码两种拼写、去扩展名、小写）
-    /// 和 URL 的 MD5。每个数据文件都要跟每条证据比对，以前是每个文件把
-    /// 每条 URL 重新 URLComponents 解析 + 算一遍 MD5，百万级操作；现在
-    /// 每条证据只算一次，文件侧只做集合查询。
-    let nameStems: Set<String>
-    let digests: Set<String>
-
-    init(sourcePath: String, urls: [String], hasAdSignals: Bool) {
-        self.sourcePath = sourcePath
-        self.urls = urls
-        self.hasAdSignals = hasAdSignals
-        var stems = Set<String>()
-        var hashes = Set<String>()
-        for url in urls {
-            if let component = URLComponents(string: url),
-               let last = component.percentEncodedPath.split(separator: "/").last {
-                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
-                stems.insert(encodedName)
-                if let decoded = encodedName.removingPercentEncoding {
-                    stems.insert(decoded.lowercased())
-                }
-            }
-            for digest in LocalADBlockRule.digests(for: url) {
-                hashes.insert(digest)
-            }
-        }
-        self.nameStems = stems
-        self.digests = hashes
-    }
 }
 
 /// 配置内容分析与证据 URL 脱敏（去掉 query 与 fragment，避免 token、
@@ -131,11 +102,18 @@ enum LaunchHackContentAnalyzer {
         guard !name.isEmpty else { return [] }
 
         var reasons: [String] = []
-        if evidence.nameStems.contains(name) {
-            reasons.append("本地文件名与配置 URL 路径文件名一致")
-        }
-        if evidence.digests.contains(name) {
-            reasons.append("本地文件名与配置 URL 的 MD5 对应")
+        for url in evidence.urls {
+            if let component = URLComponents(string: url),
+               let last = component.percentEncodedPath.split(separator: "/").last {
+                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
+                let decodedName = encodedName.removingPercentEncoding?.lowercased() ?? encodedName
+                if name == encodedName || name == decodedName {
+                    reasons.append("本地文件名与配置 URL 路径文件名一致")
+                }
+            }
+            if LocalADBlockRule.digests(for: url).contains(name) {
+                reasons.append("本地文件名与配置 URL 的 MD5 对应")
+            }
         }
         return Array(Set(reasons)).sorted()
     }

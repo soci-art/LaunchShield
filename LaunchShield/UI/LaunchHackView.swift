@@ -735,6 +735,10 @@ private final class LaunchHackModel: ObservableObject {
             var timeMatch = 0.0
             var timeMD5 = 0.0
             var timeBundle = 0.0
+            // 只做统计、不改行为：数据线里到底有多少条配置证据、多少个 URL
+            // 在跟每个文件比对，先量出来再决定要不要预计算。
+            var configEvidenceCount = 0
+            var configURLCount = 0
             var galleryPool: [LaunchHackGalleryItem] = []
             var dynamicPool: [LaunchHackGalleryItem] = []
             // 第 99 条：视频单独一摊，不再和动图/成套抢 dynamicPool
@@ -822,6 +826,8 @@ private final class LaunchHackModel: ObservableObject {
                         path: relative, relativePath: relative, data: data
                     ) else { continue }
                     configEvidence.append(evidence)
+                    configEvidenceCount += 1
+                    configURLCount += evidence.urls.count
                 }
                 timeConfig += Date().timeIntervalSince1970 - configStartedAt
 
@@ -1174,7 +1180,7 @@ private final class LaunchHackModel: ObservableObject {
                 let scanElapsed = Date().timeIntervalSince1970 - scanStartedAt
                 func sec(_ value: Double) -> String { String(format: "%.1f", value) }
                 self.onLog?("LaunchHack 扫描耗时 \(sec(scanElapsed)) 秒：盘点 \(sec(timePlan))、配置 \(sec(timeConfig))、图片头 \(sec(timeInspect))、解码 \(sec(timeDecode))、视频 \(sec(timeVideo))、数据线 \(sec(timeData))（匹配 \(sec(timeMatch))、md5 \(sec(timeMD5))）、成套 \(sec(timeBundle))", .info)
-                self.onLog?("LaunchHack 扫描量：文件 \(totalWork) 个，实解码图片 \(decodedImages) 张、视频 \(videoCount) 个，已处理 \(processed) 个", .info)
+                self.onLog?("LaunchHack 扫描量：文件 \(totalWork) 个，实解码图片 \(decodedImages) 张、视频 \(videoCount) 个，已处理 \(processed) 个，配置证据 \(configEvidenceCount) 条、URL \(configURLCount) 个", .info)
                 self.onLog?("LaunchHack 机器数据（只上传不展示）：按证据命中 \(dataCount) 项", .info)
                 if !galleryPool.isEmpty || smallSkipped > 0 {
                     self.onLog?("LaunchHack 图片墙收录 \(galleryPool.count) 张大图（短边 ≥300），另略过 \(smallSkipped) 张小图", .info)
