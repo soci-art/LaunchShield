@@ -4193,6 +4193,160 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 一键结束全部守护（已守护应用页顶部）：所有应用的条目一次全
+    /// 移除，口径和按应用结束守护完全一致——冻结的文件默认解冻、
+    /// 占位文件夹删掉、广告文件夹也一并解冻、文件夹守护记录一并
+    /// 摘除；某个应用有条目没摘干净，它容器里的广告目录保留冻结。
+    /// 白名单应用整批跳过，它的条目和冻结都不动。
+    func endGuardAll() {
+        guard requireChannel() else { return }
+        let whitelistedApps = Set(recipes.filter { isWhitelisted($0.bundleID) }.map { $0.bundleID.lowercased() })
+        let targets = recipes.filter { !isWhitelisted($0.bundleID) }
+        if targets.isEmpty {
+            // 只有文件夹守护、没有文件条目的应用也算在内。
+            let allGuards = directoryGuards.filter { !isWhitelisted($0.bundleID) }
+            guard !allGuards.isEmpty else {
+                alertText = "没有在守护的条目。"
+                return
+            }
+            removeDirectoryGuards(allGuards) { [weak self] failed in
+                if failed.isEmpty {
+                    self?.alertText = "已结束全部守护：文件夹已解冻，今后不再巡查。"
+                }
+            }
+            return
+        }
+        guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
+        isBusy = true
+        busyText = "正在结束全部守护…"
+        workProgress = WorkProgress(label: "正在结束全部守护", done: 0,
+                                    total: targets.count, detail: nil)
+        work.async {
+            var completed = Set<UUID>()
+            var unfrozen = 0, dirs = 0, failures = 0
+            var rootsByApp: [String: Set<String>] = [:]
+            var incompleteRoots = Set<String>()
+            var appTotals: [String: Int] = [:]
+            var appCompleted: [String: Int] = [:]
+            for recipe in targets {
+                appTotals[recipe.bundleID.lowercased(), default: 0] += 1
+            }
+            for recipe in targets {
+                let appKey = recipe.bundleID.lowercased()
+                var targetPath: String?
+                var wasImmutable = false
+                var recipeRoot: String?
+                do {
+                    guard RecipeEngine.isSafeRelativePath(recipe.relativePath) else {
+                        throw ChannelFailure("守护记录中的相对路径不安全")
+                    }
+                    guard let root = self.channel.rootPath(bundleID: recipe.bundleID, groupID: recipe.groupID) else {
+                        throw ChannelFailure("找不到对应容器")
+                    }
+                    recipeRoot = root
+                    rootsByApp[appKey, default: []].insert(root)
+                    let full = RecipeEngine.fullPath(recipe, container: root)
+                    targetPath = full
+                    if let item = try self.channel.inspectItem(at: full), item.isSymlink {
+                        throw ChannelFailure("目标是符号链接，拒绝结束守护")
+                    }
+                    wasImmutable = self.channel.isImmutable(full)
+                    if wasImmutable {
+                        try self.channel.setImmutable(full, false)
+                        guard !self.channel.isImmutable(full) else { throw ChannelFailure("文件解冻状态未能确认") }
+                        unfrozen += 1
+                    }
+                    if recipe.placeholder {
+                        if let item = try self.channel.inspectItem(at: full) {
+                            guard item.isDirectory && !item.isSymlink else { throw ChannelFailure("占位目标已不是普通文件夹") }
+                            let children = try self.channel.children(of: full)
+                            guard children.isEmpty else { throw ChannelFailure("占位文件夹非空，无法结束此条守护") }
+                            try self.channel.delete(full)
+                        }
+                        if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
+                                                                           relativePath: recipe.relativePath,
+                                                                           groupID: recipe.groupID) {
+                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                        } else if try self.channel.inspectItem(at: full) == nil {
+                            try self.channel.write(full, data: Data())
+                        }
+                    }
+                    completed.insert(recipe.id)
+                    appCompleted[appKey, default: 0] += 1
+                    self.reportWorkProgress(label: "正在结束全部守护",
+                                            done: completed.count + failures, total: targets.count)
+                } catch {
+                    if let recipeRoot { incompleteRoots.insert(recipeRoot) }
+                    if recipe.placeholder, let targetPath,
+                       (try? self.channel.inspectItem(at: targetPath)) == nil {
+                        try? self.channel.createDirectory(targetPath)
+                    }
+                    if wasImmutable, let targetPath,
+                       let current = self.channel.item(at: targetPath),
+                       !current.isDirectory, !current.isSymlink {
+                        do {
+                            try self.channel.setImmutable(targetPath, true)
+                            guard self.channel.isImmutable(targetPath) else { throw ChannelFailure("冻结状态校验失败") }
+                        } catch {
+                            self.log("结束守护失败后的冻结回滚失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                        }
+                    }
+                    failures += 1
+                    self.log("结束守护失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    self.reportWorkProgress(label: "正在结束全部守护",
+                                            done: completed.count + failures, total: targets.count)
+                }
+            }
+            // 广告目录解冻：只动名下条目全部结束成功的应用的容器，
+            // 和按应用结束守护一个口径。
+            for (appKey, roots) in rootsByApp where appCompleted[appKey] == appTotals[appKey] {
+                for root in roots where !incompleteRoots.contains(root) {
+                    for relative in self.adDirectoryTree(container: root) {
+                        let full = root + "/" + relative
+                        guard self.channel.isImmutable(full) else { continue }
+                        do {
+                            try self.channel.setImmutable(full, false)
+                            guard !self.channel.isImmutable(full) else { throw ChannelFailure("文件夹解冻状态未能确认") }
+                            dirs += 1
+                        } catch { failures += 1 }
+                    }
+                }
+            }
+            let finishedApps = appTotals.keys.filter { appCompleted[$0] == appTotals[$0] }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.busyText = ""
+                self.workProgress = nil
+                let previous = self.recipes
+                let remaining = previous.filter { !completed.contains($0.id) }
+                self.store.file.recipes = remaining
+                if self.store.save() {
+                    self.recipes = remaining
+                } else {
+                    self.store.file.recipes = previous
+                    self.recipes = previous
+                    failures += 1
+                }
+                // 条目全摘干净的应用，文件夹守护记录也一并移除并解冻。
+                for appKey in finishedApps {
+                    let associated = Set(self.associatedGroups(for: appKey).map { $0.bundleID.lowercased() })
+                    let appGuards = self.directoryGuards.filter {
+                        $0.bundleID.lowercased() == appKey
+                            || associated.contains(($0.groupID ?? $0.bundleID).lowercased())
+                    }
+                    for item in appGuards { self.removeDirectoryGuard(item) }
+                }
+                self.log("结束全部守护：移除 \(completed.count) 个条目，解冻文件 \(unfrozen) 个、文件夹 \(dirs) 个，失败 \(failures) 项",
+                         failures == 0 ? .success : .warning)
+                let skipNote = whitelistedApps.isEmpty ? "" : "白名单里的 \(whitelistedApps.count) 个应用没动。"
+                self.alertText = failures == 0
+                    ? "已结束全部守护：文件与文件夹已解冻；占位资源已尝试恢复。\(skipNote)"
+                    : "结束全部守护部分完成：\(completed.count) 个条目已处理，仍有 \(failures) 项失败或索引未保存。请查看日志。\(skipNote)"
+                self.checkRecipes(silent: true)
+            }
+        }
+    }
+
     func unfreezeAll() {
         guard requireChannel() else { return }
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
