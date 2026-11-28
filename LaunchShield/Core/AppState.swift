@@ -2137,6 +2137,9 @@ final class AppState: ObservableObject {
                     continue
                 }
                 let wasImmutable = self.channel.isImmutable(targetFile.path)
+                // 出错时把阶段带进日志：同一个「清不动」可能是备份、登记、
+                // 解冻、写前复查或截断任何一步，不标出来只能猜。
+                var stage = "检查"
                 do {
                     let current = try self.channel.inspectItem(at: targetFile.path)
                     guard let current, !current.isDirectory, !current.isSymlink else {
@@ -2154,6 +2157,7 @@ final class AppState: ObservableObject {
                         // 这个文件生根在哪个容器：应用自己的，或某个共享组。
                         // 备份和配方都记准这个根，之后定位才不会找错地方。
                         let located = location(of: targetFile, ownerID: ownerID)
+                        stage = "备份"
                         let backupStarted = Date().timeIntervalSince1970
                         let record = try self.backupManager.backup(path: targetFile.path,
                                                                    relativePath: targetFile.relativePath,
@@ -2162,6 +2166,7 @@ final class AppState: ObservableObject {
                                                                    source: targetFile.group,
                                                                    groupID: located.groupID,
                                                                    channel: self.channel)
+                        stage = "登记"
                         try self.store.registerBackup(record)
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
                         newBackups.append(record)
@@ -2174,9 +2179,11 @@ final class AppState: ObservableObject {
                             throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
                         }
                         if wasImmutable {
+                            stage = "解冻"
                             try self.channel.setImmutable(targetFile.path, false)
                             self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
                         }
+                        stage = "写前复查"
                         guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
                               !preWriteItem.isDirectory, !preWriteItem.isSymlink,
                               preWriteItem.size == record.originalSize else {
@@ -2184,6 +2191,7 @@ final class AppState: ObservableObject {
                         }
                         // truncate(_:matching:expectedMD5:) 在真正写入前会再核对
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
+                        stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
                         try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
@@ -2247,8 +2255,8 @@ final class AppState: ObservableObject {
                         catch { self.log("恢复原冻结状态失败：\(targetFile.relativePath)：\(error.localizedDescription)", .warning) }
                     }
                     // 一个文件清不动就跳过它，其余照清，最后在总结里汇总。
-                    failures.append("\(targetFile.relativePath)：\(error.localizedDescription)")
-                    self.log("跳过这个文件（清不动）：\(targetFile.relativePath)：\(error.localizedDescription)", .warning)
+                    failures.append("\(targetFile.relativePath)：\(stage)：\(error.localizedDescription)")
+                    self.log("跳过这个文件（清不动）：\(targetFile.relativePath)：\(stage)：\(error.localizedDescription)", .warning)
                 }
             }
 

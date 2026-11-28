@@ -41,6 +41,11 @@ final class LibraryStore {
     /// 改成追加一行，收尾或下一次 save 时再合并回 library.json。
     private var journalURL: URL { root.appendingPathComponent("backups.journal") }
     private(set) var loadFailure: String?
+    /// 登记（追加日志）和合并（写库＋截断日志）可能来自不同线程：
+    /// 清零在 work 队列追加，配方复查/删备份在主线程 save。以前 save
+    /// 直接删除日志文件，追加正好打开时会失败（真机清零出现过
+    /// “The file couldn't be opened.”把文件跳过）。现在全部串行。
+    private let lock = NSRecursiveLock()
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -51,10 +56,16 @@ final class LibraryStore {
         backupRoot = docs.appendingPathComponent("LaunchShieldBackups", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+        // 日志文件常驻：只追加/截断，不再删了重建。
+        if !FileManager.default.fileExists(atPath: journalURL.path) {
+            FileManager.default.createFile(atPath: journalURL.path, contents: nil)
+        }
         load()
     }
 
     func load() {
+        lock.lock()
+        defer { lock.unlock() }
         if FileManager.default.fileExists(atPath: jsonURL.path) {
             do {
                 let data = try Data(contentsOf: jsonURL)
@@ -84,6 +95,8 @@ final class LibraryStore {
     /// The throwing form is used before destructive file operations so a
     /// failed index write prevents the target from being truncated.
     func saveOrThrow() throws {
+        lock.lock()
+        defer { lock.unlock() }
         if let loadFailure {
             throw CocoaError(.fileReadCorruptFile, userInfo: [
                 NSLocalizedDescriptionKey: "本机守护库无法读取，为避免覆盖损坏数据，已阻止写入：\(loadFailure)"
@@ -101,15 +114,21 @@ final class LibraryStore {
             ])
         }
         loadFailure = nil
-        // 合并已完成，日志里的记录都进了 library.json；删失败也不怕，
-        // 下次加载时按 id 去重会跳过重复。
-        try? FileManager.default.removeItem(at: journalURL)
+        // 合并已完成：把日志截断为 0，保留文件本身。删除文件会和并发
+        // 追加撞车，截断则不会——追加永远能打开同一个 inode。
+        if let handle = try? FileHandle(forWritingTo: journalURL) {
+            try? handle.truncate(atOffset: 0)
+            try? handle.synchronize()
+            try? handle.close()
+        }
     }
 
     /// Register a backup record durably before its source file is modified.
     /// Appends one journal line and fsyncs it; the full-library rewrite is
     /// deferred to save(). On failure the in-memory index is left unchanged.
     func registerBackup(_ record: BackupRecord) throws {
+        lock.lock()
+        defer { lock.unlock() }
         if file.backups.contains(where: { $0.id == record.id }) { return }
         do {
             try appendToJournal(record)
@@ -131,7 +150,11 @@ final class LibraryStore {
             ])
         }
         if !FileManager.default.fileExists(atPath: journalURL.path) {
-            FileManager.default.createFile(atPath: journalURL.path, contents: nil)
+            guard FileManager.default.createFile(atPath: journalURL.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [
+                    NSLocalizedDescriptionKey: "备份登记日志无法创建：\(journalURL.path)"
+                ])
+            }
         }
         let handle = try FileHandle(forWritingTo: journalURL)
         defer { try? handle.close() }
