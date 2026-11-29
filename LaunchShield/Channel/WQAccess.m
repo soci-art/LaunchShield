@@ -2043,6 +2043,15 @@ NSString *wq_md5_of_file(NSString *path, NSString **errorText)
     [lock lock];
     while (offset < total) {
         NSUInteger want = (NSUInteger)MIN((unsigned long long)(1 << 20), total - offset);
+        // mmap 一块、算完立刻 munmap：映射页不会留在进程里。之前用 pread
+        // 读进缓冲，页被记到进程 footprint，build 23 里 0.5 MB/文件地涨。
+        void *mapped = mmap(NULL, want, PROT_READ, MAP_PRIVATE, fd, (off_t)offset);
+        if (mapped != MAP_FAILED) {
+            CC_MD5_Update(&context, mapped, (CC_LONG)want);
+            munmap(mapped, want);
+            offset += want;
+            continue;
+        }
         ssize_t n = pread(fd, buffer.mutableBytes, want, (off_t)offset);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {

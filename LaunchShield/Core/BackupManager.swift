@@ -48,7 +48,8 @@ struct BackupManager {
                 WriteBudget.noteStreamed(Int64(item.size))
             }
             try Self.validateLocalBackup(local, expectedSize: item.size)
-            let copiedMD5 = try BackupManager.md5(of: local)
+            // 走原生 md5（mmap + munmap，算完即丢页）；Swift 版本仍留给还原。
+            let copiedMD5 = try channel.md5(local.path)
             let finalVersion = try channel.fileVersion(path)
             guard finalVersion == sourceVersion else { throw ChannelFailure("备份期间目标文件身份或内容发生变化，已放弃这次备份") }
             if cloneResult == 0 {
