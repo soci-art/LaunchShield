@@ -843,11 +843,19 @@ struct ContentView: View {
                 Divider().overlay(Color.primaryText.opacity(0.06))
                 HStack(spacing: 0) {
                     flowMiniAction(title: "全部还原", symbol: "arrow.uturn.backward") {
-                        showRestoreConfirm = true
+                        if state.fastMode {
+                            state.alertText = "极速模式不产生备份，没有可还原的内容。"
+                        } else {
+                            showRestoreConfirm = true
+                        }
                     }
                     Rectangle().fill(Color.primaryText.opacity(0.06)).frame(width: 1, height: 44)
                     flowMiniAction(title: "备份记录", symbol: "externaldrive") {
-                        showBackups = true
+                        if state.fastMode {
+                            state.alertText = "极速模式不产生备份，所以没有备份记录。"
+                        } else {
+                            showBackups = true
+                        }
                     }
                 }
             }

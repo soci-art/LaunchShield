@@ -2465,11 +2465,19 @@ final class AppState: ObservableObject {
                                                     source: targetFile.group)
                             fast.sourceVersion = try self.channel.fileVersion(targetFile.path)
                             if let v = fast.sourceVersion {
-                                // 已冻结的文件先解冻，否则 clearAndFreeze 打不开写入。
+                                // 已冻结的文件先解冻，否则 clearAndFreeze 打不开写入；
+                                // 失败就冻回去，避免退化成可写。
                                 if wasImmutable {
                                     try self.channel.setImmutable(targetFile.path, false)
                                 }
-                                try self.channel.clearAndFreeze(targetFile.path, matching: v)
+                                do {
+                                    try self.channel.clearAndFreeze(targetFile.path, matching: v)
+                                } catch {
+                                    if wasImmutable {
+                                        try? self.channel.setImmutable(targetFile.path, true)
+                                    }
+                                    throw error
+                                }
                             }
                             record = fast
                         } else {
@@ -2666,7 +2674,29 @@ final class AppState: ObservableObject {
                 }
             }
 
-            DispatchQueue.main.async {
+                        if !deferredFreeze.isEmpty {
+                var stillDeferred: [String] = []
+                for path in deferredFreeze {
+                    if self.channel.isImmutable(path) { continue }
+                    if self.footprintMB() >= self.memoryGuardMB {
+                        stillDeferred.append(path)
+                        continue
+                    }
+                    do {
+                        try self.channel.setImmutable(path, true)
+                        if !self.channel.isImmutable(path) { throw ChannelFailure("冻结状态未能确认") }
+                    } catch {
+                        stillDeferred.append(path)
+                    }
+                }
+                if stillDeferred.isEmpty {
+                    self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
+                } else {
+                    UserDefaults.standard.set(stillDeferred, forKey: "ls.deferredFreeze")
+                    self.log("还有 \(stillDeferred.count) 个文件没冻上，下次清零会先补冻", .warning)
+                }
+            }
+DispatchQueue.main.async {
                 self.isBusy = false
                 self.busyText = ""
                 self.workProgress = nil
@@ -2686,28 +2716,6 @@ final class AppState: ObservableObject {
                     self.log("文件已清零，但守护配方未能保存到本机；重启后可能无法自动复查", .warning)
                 }
 
-                if !deferredFreeze.isEmpty {
-                    var stillDeferred: [String] = []
-                    for path in deferredFreeze {
-                        if self.channel.isImmutable(path) { continue }
-                        if self.footprintMB() >= self.memoryGuardMB {
-                            stillDeferred.append(path)
-                            continue
-                        }
-                        do {
-                            try self.channel.setImmutable(path, true)
-                            if !self.channel.isImmutable(path) { throw ChannelFailure("冻结状态未能确认") }
-                        } catch {
-                            stillDeferred.append(path)
-                        }
-                    }
-                    if stillDeferred.isEmpty {
-                        self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
-                    } else {
-                        UserDefaults.standard.set(stillDeferred, forKey: "ls.deferredFreeze")
-                        self.log("还有 \(stillDeferred.count) 个文件没冻上，下次清零会先补冻", .warning)
-                    }
-                }
                 if paused {
                     self.log("已暂停：已清掉 \(done) 个文件，待清除清单已保留", .warning)
                 } else {
@@ -4372,6 +4380,10 @@ final class AppState: ObservableObject {
     /// 一键冻结已复发文件：把所有又变大的配方文件重新备份、清零、冻结。
     /// 光冻不清空等于把广告内容锁在里面，所以顺序是先备份、清零、再冻。
     func refreezeRelapsed() {
+        if fastMode {
+            alertText = "极速模式下不生成备份。「重新去除并冻结」需要备份，暂不可用；请用主页「开始去除」处理复发文件。"
+            return
+        }
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         let targets = recipes.filter {
