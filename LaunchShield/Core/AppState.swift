@@ -2550,7 +2550,11 @@ final class AppState: ObservableObject {
                     }
                     // 已经是 0 字节且原本未冻结的文件不做额外冻结，避免制造没有守护记录的锁。
                     if self.footprintMB() >= self.memoryGuardMB {
-                        deferredFreeze.append(targetFile.path)
+                        // 极速模式已在合并调用里冻过，别再排进补冻队列，
+                        // 否则收尾会对已冻结文件反复 chflags。
+                        if !self.channel.isImmutable(targetFile.path) {
+                            deferredFreeze.append(targetFile.path)
+                        }
                     } else if size > 0 || wasImmutable {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
@@ -2685,6 +2689,7 @@ final class AppState: ObservableObject {
                 if !deferredFreeze.isEmpty {
                     var stillDeferred: [String] = []
                     for path in deferredFreeze {
+                        if self.channel.isImmutable(path) { continue }
                         if self.footprintMB() >= self.memoryGuardMB {
                             stillDeferred.append(path)
                             continue
