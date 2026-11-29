@@ -200,7 +200,9 @@ final class Channel {
         // 复查内容，清零两千个文件就多 2 GB 的页缓存，得不偿失。身份
         //（inode/大小/mtime/ctime）没变就截断，内容由备份校验兜底。
         _ = expectedMD5
-        let op = raw.truncateFile(path, expectingVersion: currentVersion.channelValues)
+        // 调用方（清零）在备份阶段已经留了一份完整备份，这里不再让原生层
+        // 重复做写前快照和逐文件 fsync：长批量里这是每文件固定开销。
+        let op = raw.truncateFileWithoutBackup(path, expectingVersion: currentVersion.channelValues)
         guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
     }
 

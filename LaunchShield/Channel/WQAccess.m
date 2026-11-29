@@ -1657,6 +1657,24 @@ static BOOL wq_finish_fd(int fd, BOOL ok, int *err)
     return ok;
 }
 
+// 清零专用：调用方已经有一份完整备份，这里不再做原生写前快照，也不逐文件
+// fsync。两次 clone + 两次 fsync 是长批量里每文件固定开销的来源。
+BOOL wq_truncate_if_unchanged_without_backup(NSString *path, NSDictionary *expected, NSString **errorText)
+{
+    WQMutation mutation;
+    if (!wq_mutation_open(path, expected, &mutation, O_RDWR, errorText)) return NO;
+    BOOL ok = lseek(mutation.fd, 0, SEEK_SET) >= 0 && ftruncate(mutation.fd, 0) == 0;
+    if (!ok) {
+        if (errorText) *errorText = wq_errno(errno);
+    } else if (!wq_mutation_current(path, &mutation, NO, errorText)) {
+        ok = NO;
+    }
+    close(mutation.fd);
+    mutation.fd = -1;
+    wq_mutation_close(&mutation);
+    return ok;
+}
+
 static BOOL wq_write_checked(NSString *path, NSData *data, NSDictionary *expected,
                              NSDictionary **savedVersion, BOOL verify, NSString **errorText)
 {
