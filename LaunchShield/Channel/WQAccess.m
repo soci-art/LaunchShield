@@ -29,6 +29,7 @@
 #import <string.h>
 #import <stdatomic.h>
 #import <sys/clonefile.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
 #import <sys/mount.h>
 #import <sys/xattr.h>
@@ -2007,6 +2008,59 @@ NSData *wq_read_range(NSString *path, unsigned long long offset, NSUInteger leng
     close(fd);
     data.length = got;
     return data;
+}
+
+NSString *wq_md5_of_file(NSString *path, NSString **errorText)
+{
+    if (errorText) *errorText = nil;
+    struct stat st = {0};
+    if (!wq_stat(path, &st)) {
+        if (errorText) *errorText = wq_errno(errno);
+        return nil;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        if (errorText) *errorText = WQLocalized(@"Not a regular file");
+        return nil;
+    }
+    static NSMutableData *buffer;
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        buffer = [NSMutableData dataWithLength:1 << 20];
+        lock = [NSLock new];
+    });
+    int fd = wq_open(path, O_RDONLY, 0);
+    if (fd < 0) {
+        if (errorText) *errorText = wq_errno(errno);
+        return nil;
+    }
+    fcntl(fd, F_NOCACHE, 1);
+    CC_MD5_CTX context;
+    CC_MD5_Init(&context);
+    unsigned long long offset = 0;
+    unsigned long long total = (unsigned long long)st.st_size;
+    BOOL ok = YES;
+    [lock lock];
+    while (offset < total) {
+        NSUInteger want = (NSUInteger)MIN((unsigned long long)(1 << 20), total - offset);
+        ssize_t n = pread(fd, buffer.mutableBytes, want, (off_t)offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ok = NO;
+            if (errorText) *errorText = wq_errno(errno);
+            break;
+        }
+        CC_MD5_Update(&context, buffer.bytes, (CC_LONG)n);
+        offset += (unsigned long long)n;
+    }
+    [lock unlock];
+    close(fd);
+    if (!ok) return nil;
+    unsigned char digest[CC_MD5_DIGEST_LENGTH];
+    CC_MD5_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return [hex copy];
 }
 
 static BOOL wq_patch_checked(NSString *path, NSDictionary<NSNumber *, NSData *> *runs,

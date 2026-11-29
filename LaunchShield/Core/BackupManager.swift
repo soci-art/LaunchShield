@@ -407,8 +407,13 @@ struct BackupManager {
         }
     }
 
+    private static let md5Lock = NSLock()
+    private static var md5Buffer = [UInt8](repeating: 0, count: 1 << 20)
+
     static func md5(of url: URL) throws -> String {
         var hasher = Insecure.MD5()
+        Self.md5Lock.lock()
+        defer { Self.md5Lock.unlock() }
         // 不用 FileHandle：它每读一块都会产生 autoreleased 的 NSData，
         // 清零在同一个 work 块里连续跑上千个文件，不排空的 autorelease
         // 池会把「每个文件一整份数据」攒下来（构建 10/12 都是涨到 4 GB
@@ -418,15 +423,14 @@ struct BackupManager {
         guard fd >= 0 else { throw ChannelFailure("算校验值时打不开备份文件") }
         defer { close(fd) }
         _ = fcntl(fd, F_NOCACHE, 1)
-        var buffer = [UInt8](repeating: 0, count: 1 << 20)
         while true {
-            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            let count = Self.md5Buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
             if count < 0 {
                 if errno == EINTR { continue }
                 throw ChannelFailure("算校验值时读不了备份文件")
             }
             if count == 0 { break }
-            hasher.update(data: Data(buffer[0..<count]))
+            hasher.update(data: Data(Self.md5Buffer[0..<count]))
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

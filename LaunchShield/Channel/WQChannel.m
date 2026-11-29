@@ -1121,30 +1121,10 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
 
 - (WQOp *)md5OfFile:(NSString *)path
 {
-    struct stat st;
-    if (!wq_stat(path, &st)) return [WQOp fail:@"找不到这个文件"];
-    if (!S_ISREG(st.st_mode)) return [WQOp fail:@"这个路径不是普通文件"];
-    CC_MD5_CTX context;
-    CC_MD5_Init(&context);
-    unsigned long long offset = 0;
-    unsigned long long total = (unsigned long long)st.st_size;
-    const NSUInteger chunkSize = 1 << 20;
-    while (offset < total) {
-        @autoreleasepool {
-            NSString *error = nil;
-            NSData *chunk = wq_read_range(path, offset, chunkSize, &error);
-            if (!chunk || chunk.length == 0) {
-                return [WQOp fail:[self messageFor:error fallback:@"算校验值时读不了这个文件"]];
-            }
-            CC_MD5_Update(&context, chunk.bytes, (CC_LONG)chunk.length);
-            offset += chunk.length;
-        }
-    }
-    unsigned char digest[CC_MD5_DIGEST_LENGTH];
-    CC_MD5_Final(digest, &context);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
-    for (NSUInteger i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
-    return [WQOp ok:[hex copy]];
+    NSString *error = nil;
+    NSString *digest = wq_md5_of_file(path, &error);
+    if (!digest) return [WQOp fail:[self messageFor:error fallback:@"算校验值时读不了这个文件"]];
+    return [WQOp ok:digest];
 }
 
 - (BOOL)fileExists:(NSString *)path

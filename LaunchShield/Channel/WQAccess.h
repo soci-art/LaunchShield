@@ -158,6 +158,11 @@ BOOL wq_stat_readable(const struct stat *st);
 // Reads `length` bytes at `offset` (fewer at the end of the file).
 NSData *_Nullable wq_read_range(NSString *path, unsigned long long offset, NSUInteger length,
                                 NSString *_Nullable *_Nullable errorText);
+
+// MD5 of a regular file with one reused 1 MB buffer and F_NOCACHE reads.
+// The per-file allocation this replaces was showing up as ~2.5 MB of retained
+// footprint per cleared file (jetsam per-process-limit).
+NSString *_Nullable wq_md5_of_file(NSString *path, NSString *_Nullable *_Nullable errorText);
 // Overwrites bytes in place: offset -> replacement bytes. The file keeps its
 // size; it is backed up first, and flush/close errors are reported.
 BOOL wq_patch(NSString *path, NSDictionary<NSNumber *, NSData *> *runs, NSString *_Nullable *_Nullable errorText);
