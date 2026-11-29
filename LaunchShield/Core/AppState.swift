@@ -2323,6 +2323,11 @@ final class AppState: ObservableObject {
             var newRecipes: [Recipe] = []
             var paused = false
             var lastMemorySampleMB = 0
+            var deferredFreeze: [String] = []
+            if let carried = UserDefaults.standard.stringArray(forKey: "ls.deferredFreeze"), !carried.isEmpty {
+                deferredFreeze = carried
+                UserDefaults.standard.removeObject(forKey: "ls.deferredFreeze")
+            }
             // 同一个文件在这次清零里要被问三次「它落在哪个容器」（备份、
             // 冻文件夹、建文件夹守护），每次都重算一遍容器比对没有意义。
             // 按路径记一次，后面直接查。
@@ -2479,7 +2484,7 @@ final class AppState: ObservableObject {
                     }
                     // 已经是 0 字节且原本未冻结的文件不做额外冻结，避免制造没有守护记录的锁。
                     if self.footprintMB() >= self.memoryGuardMB {
-                        // 内存已接近上限：先不冻结，避免 chflags 批量把 footprint 顶过线。
+                        deferredFreeze.append(targetFile.path)
                     } else if size > 0 || wasImmutable {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
@@ -2611,6 +2616,27 @@ final class AppState: ObservableObject {
                     self.log("文件已清零，但守护配方未能保存到本机；重启后可能无法自动复查", .warning)
                 }
 
+                if !deferredFreeze.isEmpty {
+                    var stillDeferred: [String] = []
+                    for path in deferredFreeze {
+                        if self.footprintMB() >= self.memoryGuardMB {
+                            stillDeferred.append(path)
+                            continue
+                        }
+                        do {
+                            try self.channel.setImmutable(path, true)
+                            if !self.channel.isImmutable(path) { throw ChannelFailure("冻结状态未能确认") }
+                        } catch {
+                            stillDeferred.append(path)
+                        }
+                    }
+                    if stillDeferred.isEmpty {
+                        self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
+                    } else {
+                        UserDefaults.standard.set(stillDeferred, forKey: "ls.deferredFreeze")
+                        self.log("还有 \(stillDeferred.count) 个文件没冻上，下次清零会先补冻", .warning)
+                    }
+                }
                 if paused {
                     self.log("已暂停：已清掉 \(done) 个文件，待清除清单已保留", .warning)
                 } else {
