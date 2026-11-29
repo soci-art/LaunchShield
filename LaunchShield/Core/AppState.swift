@@ -1593,7 +1593,10 @@ final class AppState: ObservableObject {
     /// 几千个文件的设备和大容量设备用同一条规则，不会在 4 GB 机型上冲过头。
     var memoryGuardMB: Int {
         let physicalMB = Int(ProcessInfo.processInfo.physicalMemory / 1024 / 1024)
-        return min(2200, max(900, Int(Double(physicalMB) * 0.35)))
+        // 20:18 的 vm-pageshortage 里 LaunchShield 已到 3.9 GB，闸门 2.2 GB
+        // 没拦住：冻结/收尾阶段会在两次检查点之间突然抬升。压低到 25%、
+        // 上限 1.6 GB，给系统和其他 App 留出余量。
+        return min(1600, max(800, Int(Double(physicalMB) * 0.25)))
     }
 
     /// 只要数字，用于内存闸门。
