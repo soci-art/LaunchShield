@@ -182,7 +182,6 @@ final class LibraryStore {
             ])
         }
     }
-}
 
     /// Best-effort save for non-destructive metadata updates. Critical
     /// backup registration uses registerBackup(_:) and propagates errors.
