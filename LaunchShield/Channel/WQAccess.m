@@ -957,6 +957,16 @@ BOOL wq_grant(NSString *path)
     return handle >= 0;
 }
 
+NSUInteger wq_grant_count(void)
+{
+    NSRecursiveLock *lock = gGrantLock;
+    if (!lock) return 0;
+    [lock lock];
+    NSUInteger count = gGrants.count;
+    [lock unlock];
+    return count;
+}
+
 void wq_release_grants(void)
 {
     NSRecursiveLock *lock = gGrantLock;

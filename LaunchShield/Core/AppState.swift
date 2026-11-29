@@ -1523,9 +1523,9 @@ final class AppState: ObservableObject {
     /// 把商店目录拿到的分类并进容器列表。图标查询本来就按 Bundle ID
     /// 批量查商店，同一次返回里的 primaryGenreName 直接拿来判游戏；
     /// LaunchServices 已有分类的保持原样，不覆盖。
-    /// 当前进程占用（MB，phys_footprint：含压缩与文件页，和 jetsam 的
-    /// 口径接近）；崩溃排查用，拿不到就 -1。
-    func residentMB() -> Int {
+    /// 当前进程占用明细（phys_footprint 与 jetsam 口径接近），
+    /// 崩溃排查用。压缩/内部页 + 沙盒句柄数能区分是堆、页缓存还是句柄。
+    func residentMB() -> String {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &info) {
@@ -1533,8 +1533,12 @@ final class AppState: ObservableObject {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        guard result == KERN_SUCCESS else { return -1 }
-        return Int(info.phys_footprint / 1024 / 1024)
+        guard result == KERN_SUCCESS else { return "?" }
+        let page = UInt64(vm_page_size)
+        let footprint = Int(info.phys_footprint / 1024 / 1024)
+        let compressed = Int(UInt64(info.compressed) * page / 1024 / 1024)
+        let internalMB = Int(UInt64(info.internal) * page / 1024 / 1024)
+        return "\(footprint) MB（压缩 \(compressed)、内部 \(internalMB)、句柄 \(channel.grantCount)）"
     }
 
     func applyStoreGenres() {

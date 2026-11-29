@@ -83,6 +83,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)releaseLeases;
 /// 放掉所有缓存的沙盒扩展句柄（挂起前调用，避免 0xDEAD10CC）。
 - (void)releaseGrants;
+/// 当前持有的沙盒扩展句柄数量（诊断用）。
+- (NSInteger)grantCount;
 
 /// APFS clone：1 = 已克隆，0 = 本卷不支持（调用方改流式），-1 = 失败。
 - (int)cloneFromLocalFile:(NSString *)path

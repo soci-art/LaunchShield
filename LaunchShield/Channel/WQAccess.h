@@ -143,6 +143,8 @@ int wq_clone_from_file(NSString *path, NSString *source,
 // Drops every cached sandbox extension handle, so a suspended process does not
 // hold system resources (0xDEAD10CC).
 void wq_release_grants(void);
+// 当前还持有多少个沙盒扩展句柄（崩溃排查用）。
+NSUInteger wq_grant_count(void);
 
 // When Unix permissions (not the sandbox) keep this app out of `path`: an
 // explanation for the user; nil if the owner and mode allow it.

@@ -202,6 +202,11 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     wq_release_grants();
 }
 
+- (NSInteger)grantCount
+{
+    return (NSInteger)wq_grant_count();
+}
+
 - (int)cloneFromLocalFile:(NSString *)path
                    source:(NSString *)source
         expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version

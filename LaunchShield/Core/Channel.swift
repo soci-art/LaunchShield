@@ -45,6 +45,11 @@ final class Channel {
         raw.releaseGrants()
     }
 
+    /// 当前持有的沙盒扩展句柄数量（诊断用）。
+    var grantCount: Int {
+        Int(raw.grantCount())
+    }
+
     /// 用 APFS clone 把源文件写到目标路径：不产生数据写入（不占
     /// 每天 1 GB 的写入配额）。返回 1 成功、0 不支持、-1 失败。
     func cloneToPath(_ path: String, from source: String, expectingVersion: ChannelFileVersion?) -> Int32 {
