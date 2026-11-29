@@ -42,6 +42,9 @@ struct ContentView: View {
                         announcementEntry
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
+                        tutorialEntry
+                            .disabled(state.editionMismatch)
+                            .opacity(state.editionMismatch ? 0.45 : 1)
                         if state.editionMismatch {
                             mismatchCard
                         } else if state.kernelSupported {
@@ -49,9 +52,6 @@ struct ContentView: View {
                         } else {
                             heroCard
                         }
-                        tutorialEntry
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
                         targetCard
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
