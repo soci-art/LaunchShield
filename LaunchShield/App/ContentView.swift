@@ -52,6 +52,9 @@ struct ContentView: View {
                         targetCard
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
+                        fastModeToggle
+                            .disabled(state.editionMismatch)
+                            .opacity(state.editionMismatch ? 0.45 : 1)
                         fullScanCards
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
@@ -757,6 +760,23 @@ struct ContentView: View {
     /// 两步流程卡（界面重设计定稿，顺序由 Grace 定）：先扫描 → 再去广告；
     /// 卡底一排全部还原/备份记录。清除扫描与更新规则排在卡下面一行，
     /// 复发重冻卡再下面。素材计数在状态大卡里，这里不再重复摆方块。
+    /// 极速模式开关（Grace 2026-11-30 定位置）：单独一行，放在
+    /// 目标应用卡和流程卡之间。
+    private var fastModeToggle: some View {
+        Toggle(isOn: Binding(get: { state.fastMode }, set: { newValue in
+            if newValue { state.showFastModeConfirm = true } else { state.fastMode = false }
+        })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("极速模式（不备份）")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("只清除并冻结，不保留备份，清掉后无法还原")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondaryText)
+            }
+        }
+        .tint(.orange)
+    }
+
     private var flowSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             if state.restoredPendingCount > 0 {
@@ -827,18 +847,6 @@ struct ContentView: View {
                 }
             }
             .panel(radius: 20)
-            Toggle(isOn: Binding(get: { state.fastMode }, set: { newValue in
-                if newValue { state.showFastModeConfirm = true } else { state.fastMode = false }
-            })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("极速模式（不备份）")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("只清除并冻结，不保留备份，清掉后无法还原")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.secondaryText)
-                }
-            }
-            .tint(.orange)
             HStack(spacing: 12) {
                 opsPairButton(title: "清除扫描", symbol: "trash",
                               disabled: state.scanTargets.isEmpty && state.launchHackMarks.isEmpty && state.launchHackFindings.isEmpty) {
