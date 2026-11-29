@@ -2303,13 +2303,18 @@ final class AppState: ObservableObject {
                         let located = location(of: targetFile, ownerID: ownerID)
                         stage = "备份"
                         let backupStarted = Date().timeIntervalSince1970
-                        let record = try self.backupManager.backup(path: targetFile.path,
-                                                                   relativePath: targetFile.relativePath,
-                                                                   bundleID: ownerID,
-                                                                   appName: ownerName,
-                                                                   source: targetFile.group,
-                                                                   groupID: located.groupID,
-                                                                   channel: self.channel)
+                        // 单个文件的工作包在自己的 autorelease pool 里：
+                        // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
+                        // 前池子不排空，Foundation 桥接对象会按文件累积。
+                        let record = try autoreleasepool {
+                            try self.backupManager.backup(path: targetFile.path,
+                                                          relativePath: targetFile.relativePath,
+                                                          bundleID: ownerID,
+                                                          appName: ownerName,
+                                                          source: targetFile.group,
+                                                          groupID: located.groupID,
+                                                          channel: self.channel)
+                        }
                         stage = "登记"
                         try self.store.registerBackup(record)
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
@@ -2641,7 +2646,9 @@ final class AppState: ObservableObject {
                     guard let root = self.channel.rootPath(bundleID: record.bundleID, groupID: record.groupID) else {
                         throw ChannelFailure("找不到 \(record.appName) 的数据容器")
                     }
-                    _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                    _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                     restored += 1
                     self.log("已还原并核对 MD5：\(record.relativePath)", .success)
                 } catch {
@@ -2731,7 +2738,9 @@ final class AppState: ObservableObject {
         poller.resume()
         work.async {
             do {
-                _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                 poller.cancel()
                 DispatchQueue.main.async {
                     self.isBusy = false
@@ -2827,7 +2836,9 @@ final class AppState: ObservableObject {
                     self.log("数据库备份还原不了、直接删除：\(original.relativePath)", .info)
                 } else if let root = self.channel.rootPath(bundleID: original.bundleID, groupID: original.groupID) {
                     do {
-                        _ = try self.backupManager.restore(original, container: root, channel: self.channel)
+                        _ = try autoreleasepool {
+                            try self.backupManager.restore(original, container: root, channel: self.channel)
+                        }
                         restoredFiles += 1
                         deletableIDs.formUnion(sorted.map { $0.id })
                         self.log("已先恢复：\(original.relativePath)，这份备份可以删了", .success)
@@ -3939,7 +3950,9 @@ final class AppState: ObservableObject {
                     if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                       relativePath: recipe.relativePath,
                                                                       groupID: recipe.groupID) {
-                        _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                        _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                     } else if try self.channel.inspectItem(at: full) == nil {
                         try self.channel.write(full, data: Data())
                     }
@@ -3975,7 +3988,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
@@ -4055,7 +4070,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
@@ -4296,7 +4313,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
@@ -4447,7 +4466,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
