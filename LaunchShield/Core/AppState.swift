@@ -1785,6 +1785,22 @@ final class AppState: ObservableObject {
 
     /// 一键勾选：把用户安装的应用全勾上（游戏除外，系统应用不算）；
     /// 已经全勾上时再点一次就是全部取消。
+    /// 手动勾选：在应用列表里逐个勾上/取消（可勾多个）。
+    /// 勾选集合一变，上一轮的扫描结果就作废——和一键勾选同口径，
+    /// 免得拿旧名单去清新集合。
+    func toggleChecked(_ bundleID: String) {
+        if checkedIDs.contains(bundleID) {
+            checkedIDs.remove(bundleID)
+        } else {
+            checkedIDs.insert(bundleID)
+        }
+        beforeSnapshots = [:]
+        afterSnapshots = [:]
+        candidates = []
+        selectedCandidatePaths = []
+        scanTargets = []
+    }
+
     func toggleCheckAllUserApps() {
         guard requireChannel() else { return }
         if containers.isEmpty {

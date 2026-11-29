@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showAppPicker = false
+    @State private var showCheckPicker = false
     @State private var showWhitelist = false
     @State private var showTutorial = false
     @State private var showAnnouncement = false
@@ -100,8 +101,8 @@ struct ContentView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
-        .appAlert(state, active: !(showAppPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
-        .updateAlert(state, active: !(showAppPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .appAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .updateAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
         .onChange(of: scenePhase) { _, phase in
             // 回到前台时补查一次更新提醒（节流在 AppState 里）：
             // 发版时应用正开着的情况，靠这次补查才不会漏弹。
@@ -128,6 +129,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAppPicker) {
             AppPickerView().environmentObject(state)
+        }
+        .sheet(isPresented: $showCheckPicker) {
+            AppPickerView(mode: .check).environmentObject(state)
         }
         .sheet(isPresented: $showWhitelist) {
             AppWhitelistView().environmentObject(state)
@@ -689,7 +693,7 @@ struct ContentView: View {
                     if requireSign() { state.toggleCheckAllUserApps() }
                 }
                 smallButton("手动勾选", symbol: "list.bullet") {
-                    if requireSign() { showAppPicker = true }
+                    if requireSign() { showCheckPicker = true }
                 }
             }
             Button {
