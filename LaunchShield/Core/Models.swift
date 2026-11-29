@@ -19,7 +19,12 @@ struct ContainerInfo: Identifiable, Hashable {
 
     var id: String { bundleID }
     /// 商店分类里带 game 的就是游戏；分类拿不到时按不是游戏算，不误伤。
-    var isGame: Bool { category.lowercased().contains("game") }
+    /// 兼容几种来源：public.app-category.games、iTunesMetadata 的 "Games" /
+    /// genreId 6014、本地化写法「游戏」。
+    var isGame: Bool {
+        let text = category.lowercased()
+        return text.contains("game") || text.contains("6014") || text.contains("游戏")
+    }
 }
 
 enum FileKind {
