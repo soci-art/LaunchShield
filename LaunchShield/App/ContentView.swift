@@ -207,7 +207,7 @@ struct ContentView: View {
                 AppDialog(icon: "exclamationmark.triangle",
                           title: "今天的写入额度用完了",
                           message: "继续会超出系统给单个 App 的单日写入额度，极端情况下可能被系统终止；已清掉的文件和待清除清单都会保留，重开后可继续。",
-                          actions: [AppDialogAction(title: "继续（本次不再拦写入）", style: .destructive) {
+                          actions: [AppDialogAction(title: "继续", style: .destructive) {
                               state.continueAfterBudgetOverride()
                           }],
                           cancelTitle: nil)
