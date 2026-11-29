@@ -1975,6 +1975,10 @@ NSData *wq_read_range(NSString *path, unsigned long long offset, NSUInteger leng
 {
     int fd = wq_open(path, O_RDONLY, 0);
     if (fd < 0) { if (errorText) *errorText = wq_errno(errno); return nil; }
+    // 校验/预览读过的数据不要留在页缓存里：清零要逐个读上千个素材，
+    // 缓存会把进程常驻内存推高到 per-process-limit（构建 10 在 1,905
+    // 个文件时被 jetsam 杀，rpages≈4.29 GB）。
+    fcntl(fd, F_NOCACHE, 1);
     NSMutableData *data = [NSMutableData dataWithLength:length];
     NSUInteger got = 0;
     while (got < length) {

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CryptoKit
 
 struct BackupManager {
@@ -410,6 +411,9 @@ struct BackupManager {
         var hasher = Insecure.MD5()
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+        // 同 wq_read_range：校验读不留在页缓存，避免清零时常驻内存被
+        // 一个个素材撑到 jetsam 的 per-process-limit。
+        _ = fcntl(handle.fileDescriptor, F_NOCACHE, 1)
         while true {
             let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
             if chunk.isEmpty { break }
