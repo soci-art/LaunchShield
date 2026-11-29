@@ -2375,7 +2375,7 @@ final class AppState: ObservableObject {
                     let beforeMB = self.footprintMB()
                     _ = malloc_zone_pressure_relief(nil, 0)
                     let afterMB = self.footprintMB()
-                    self.log("清零检查点：\(index)/\(targets.count)，常驻 \(afterMB) MB（交还 \(max(0, beforeMB - afterMB))）", .info)
+                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，交还 \(max(0, beforeMB - afterMB)) MB", .info)
                     if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
@@ -2640,12 +2640,17 @@ final class AppState: ObservableObject {
                     self.log("有 \(failures.count) 个文件清不动、已跳过：\(failures.joined(separator: "；"))", .warning)
                     completionText = "去除完成：\(done) 个文件已清掉。另有 \(failures.count) 个文件清不动、已经跳过（多半是正被应用占用着），详情看日志。" + dbNote
                 }
-                if let onlyGroup {
-                    self.scanTargets.removeAll { $0.group == onlyGroup }
-                } else {
-                    self.scanTargets = []
+                // 暂停时清单必须留着：同一次进程内点「继续去除」直接接着清，
+                // 重开 App 也能从落盘文件恢复。之前这里无条件清空/删文件，
+                // 所以每次暂停后都只能重新扫描。
+                if !paused {
+                    if let onlyGroup {
+                        self.scanTargets.removeAll { $0.group == onlyGroup }
+                    } else {
+                        self.scanTargets = []
+                    }
+                    self.discardPendingScan()
                 }
-                self.discardPendingScan()
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
@@ -2744,7 +2749,7 @@ final class AppState: ObservableObject {
                         let beforeMB = self.footprintMB()
                         _ = malloc_zone_pressure_relief(nil, 0)
                         let afterMB = self.footprintMB()
-                        self.log("还原检查点：\(processed)/\(records.count)，常驻 \(afterMB) MB（交还 \(max(0, beforeMB - afterMB))）", .info)
+                        self.log("还原检查点：\(processed)/\(records.count)，\(self.residentMB())，交还 \(max(0, beforeMB - afterMB)) MB", .info)
                         if self.footprintMB() >= self.memoryGuardMB {
                             paused = true
                             self.log("内存接近单进程上限：先停下，重新打开 App 后再点还原（游标已保存）", .warning)
