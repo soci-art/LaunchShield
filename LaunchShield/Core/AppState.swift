@@ -2279,10 +2279,6 @@ final class AppState: ObservableObject {
         clearAllAfterScan()
     }
 
-    func dismissBudgetOverride() {
-        offerBudgetOverride = false
-    }
-
     func clearAllAfterScan() {
         // 第 68 条：全部清零只对已扫描到的素材执行。没有扫描
         // 结果时不再自动先扫一遍（主页按钮已改为弹提醒让用户
