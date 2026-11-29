@@ -227,19 +227,15 @@ struct ContentView: View {
                           }],
                           onCancel: { showRefreezeConfirm = false })
             } else if state.offerBudgetOverride {
-                // 写入配额到线：给一个显式放行入口，而不是逼用户等到明天。
-                AppDialog(icon: "exclamationmark.triangle",
-                          title: "今天的写入额度用完了",
-                          message: "继续会超出系统给单个 App 的单日写入额度，极端情况下可能被系统终止；已清掉的文件和待清除清单都会保留，重开后可继续。",
-                          actions: [
-                            AppDialogAction(title: "今天不再拦写入，继续去除", style: .destructive) {
-                                state.continueAfterBudgetOverride()
-                            },
-                            AppDialogAction(title: "先停下", style: .quiet) {
-                                state.offerBudgetOverride = false
-                            }
-                          ],
-                          onCancel: { state.offerBudgetOverride = false })
+                // 暂停后只给「继续」，不摆额度相关的字眼：对用户来说这就是
+                // 一次普通的暂停/继续，进度和清单都还在。
+                AppDialog(icon: "arrow.clockwise",
+                          title: "去除已暂停",
+                          message: "已清掉的文件和待清除清单都保留着。点「继续」接着清就行，剩下的会自动跳过已清掉的文件。",
+                          actions: [AppDialogAction(title: "继续", style: .destructive) {
+                              state.continueAfterBudgetOverride()
+                          }],
+                          cancelTitle: nil)
             } else if showClearConfirm {
                 AppDialog(icon: "shield",
                           title: "确定要去除这些素材吗？",

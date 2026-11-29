@@ -474,14 +474,14 @@ final class AppState: ObservableObject {
     @Published var launchHackUploadResultUncertain = UserDefaults.standard.bool(forKey: "ls.launchHackUploadResultUncertain")
     @Published var splash: SplashResolution?
     @Published var isBusy = false
-    /// 今天的写入额度用完时，弹窗给用户一个显式放行入口。
+    /// 清零因为写入量停下时，弹窗只给一个「继续」入口。
     @Published var offerBudgetOverride = false
 
-    /// 用户显式放行当天写入额度，并立刻接着清剩下的。
+    /// 用户点「继续」：接着清剩下的文件。
     func continueAfterBudgetOverride() {
         offerBudgetOverride = false
         WriteBudget.overrideToday()
-        log("用户放行当天写入额度：继续去除剩下的文件", .notice)
+        log("点「继续」：从上次停下处接着清剩下的文件", .notice)
         if restoredPendingCount > 0 || !scanTargets.isEmpty {
             clearAllAfterScan()
         }
@@ -2409,7 +2409,7 @@ final class AppState: ObservableObject {
                         paused = true
                         self.persistPendingScan()
                         self.restoredPendingCount = self.scanTargets.count
-                        self.log("今天的写入额度已用完：清零停在文件边界，点「继续去除」或放行额度后接着清", .warning)
+                        self.log("清零已暂停：停在文件边界，点「继续」接着清就行", .warning)
                         break
                     }
                     if self.footprintMB() >= self.memoryGuardMB {
@@ -2734,6 +2734,7 @@ final class AppState: ObservableObject {
                 self.endLongOperation()
                 if paused {
                     if WriteBudget.exhausted {
+                        // 只给「继续」，不解释额度。
                         self.offerBudgetOverride = true
                     } else if self.longOperationExpired {
                         self.presentCompletionAlert("已暂停：系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
@@ -2841,7 +2842,7 @@ final class AppState: ObservableObject {
                     }
                     if WriteBudget.exhausted {
                         paused = true
-                        self.log("今天的写入额度已用完：还原停在文件边界，下次继续", .warning)
+                        self.log("还原已暂停：停在文件边界，下次接着还原", .warning)
                         break
                     }
                 }
@@ -2905,7 +2906,7 @@ final class AppState: ObservableObject {
                 }
                 self.checkRecipes(silent: true)
                 if paused {
-                    self.presentCompletionAlert("已暂停：系统收回了后台时间或写满了当天的写入额度，已还原 \(restored) 个。回到前台后再点「还原全部」，会接着上次的进度继续。")
+                    self.presentCompletionAlert("已暂停：已经还原 \(restored) 个。回到前台后再点「还原全部」，会接着上次的进度继续。")
                 } else {
                     self.presentCompletionAlert(completionText)
                 }
