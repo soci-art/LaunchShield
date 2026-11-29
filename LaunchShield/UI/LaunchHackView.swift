@@ -729,6 +729,8 @@ private final class LaunchHackModel: ObservableObject {
         let channel = state.channel
         let token = LaunchHackCancelToken()
         cancelToken = token
+        let appState = state
+        appState.backgroundWorkActive = true
 
         DispatchQueue.global(qos: .userInitiated).async {
             let scanStartedAt = Date().timeIntervalSince1970
@@ -1171,6 +1173,7 @@ private final class LaunchHackModel: ObservableObject {
                     self.isRunning = false
                     self.scanProgress = nil
                     self.cancelToken = nil
+                    appState.backgroundWorkActive = false
                     self.status = "扫描已取消，需要时重新点「开始扫描」。"
                     self.onLog?("LaunchHack 扫描已取消", .notice)
                 }
@@ -1191,6 +1194,7 @@ private final class LaunchHackModel: ObservableObject {
                 self.isRunning = false
                 self.cancelToken = nil
                 self.scanProgress = 1
+                appState.backgroundWorkActive = false
                 var statusText: String
                 if !failures.isEmpty {
                     statusText = "扫描完成但有 \(failures.count) 个容器未能完整读取；素材墙可能不完整。"

@@ -189,6 +189,32 @@ NSDictionary<NSString *, NSString *> *wq_app_display_names(void)
                         if (![category isKindOfClass:NSString.class] || ![category length]) {
                             @try { category = [app valueForKey:@"category"]; } @catch (NSException *e) { }
                         }
+                        // iOS 17/18 上 applicationCategory/category 对侧载应用也
+                        // 经常为空，一键跳过游戏会识别成 0 个。再兜几层：
+                        // iTunesMetadata 的 genre / genreId（6014 = 游戏），以及
+                        // Info.plist 的 LSApplicationCategoryType。
+                        if (![category isKindOfClass:NSString.class] || ![category length]) {
+                            @try {
+                                id meta = [app valueForKey:@"iTunesMetadata"];
+                                if ([meta isKindOfClass:NSDictionary.class]) {
+                                    id genre = meta[@"genre"];
+                                    if ([genre isKindOfClass:NSString.class] && [genre length]) category = genre;
+                                    if (![category isKindOfClass:NSString.class] || ![category length]) {
+                                        id genreId = meta[@"genreId"];
+                                        if ([genreId respondsToSelector:@selector(stringValue)]) category = [genreId stringValue];
+                                    }
+                                }
+                            } @catch (NSException *e) { }
+                        }
+                        if (![category isKindOfClass:NSString.class] || ![category length]) {
+                            @try {
+                                id info = [app valueForKey:@"infoPlist"];
+                                if ([info isKindOfClass:NSDictionary.class]) {
+                                    id type = info[@"LSApplicationCategoryType"];
+                                    if ([type isKindOfClass:NSString.class] && [type length]) category = type;
+                                }
+                            } @catch (NSException *e) { }
+                        }
                         if ([bundleID isKindOfClass:NSString.class] && bundleID.length) {
                             [mainIDs addObject:bundleID];
                         }

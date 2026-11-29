@@ -35,6 +35,10 @@ final class Channel {
     /// 重新读取签名配置并让底层重判路线。
     func resetRoute() { raw.resetRoute() }
 
+    /// 放掉所有 MCM 容器租约。进后台、没有批量任务在跑时调用，防
+    /// RunningBoard 以 0xDEAD10CC（挂起时仍持有容器锁）杀掉进程。
+    func releaseContainerLeases() { WQMCMReleaseLeases() }
+
     /// iOS 17/18 走内核链路：不用 App Group，也不用识别签名方式，但要手动启动一次。
     var kernelSupported: Bool { raw.kernelSupported }
     var kernelActive: Bool { raw.kernelActive }

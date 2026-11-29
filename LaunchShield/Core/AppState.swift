@@ -44,6 +44,35 @@ struct LaunchHackContentEvidence {
     let sourcePath: String
     let urls: [String]
     let hasAdSignals: Bool
+    /// 预先算好的匹配键：URL 路径文件名（编码/解码两种拼写、去扩展名、小写）
+    /// 和 URL 的 MD5。每个数据文件都要跟每条证据比对，原来是每个文件把每条
+    /// URL 重新 URLComponents 解析 + 算一遍 MD5，百万级操作；现在每条证据
+    /// 只算一次，文件侧只做集合查询。
+    let nameStems: Set<String>
+    let digests: Set<String>
+
+    init(sourcePath: String, urls: [String], hasAdSignals: Bool) {
+        self.sourcePath = sourcePath
+        self.urls = urls
+        self.hasAdSignals = hasAdSignals
+        var stems = Set<String>()
+        var hashes = Set<String>()
+        for url in urls {
+            if let component = URLComponents(string: url),
+               let last = component.percentEncodedPath.split(separator: "/").last {
+                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
+                stems.insert(encodedName)
+                if let decoded = encodedName.removingPercentEncoding {
+                    stems.insert(decoded.lowercased())
+                }
+            }
+            for digest in LocalADBlockRule.digests(for: url) {
+                hashes.insert(digest)
+            }
+        }
+        self.nameStems = stems
+        self.digests = hashes
+    }
 }
 
 /// 配置内容分析与证据 URL 脱敏（去掉 query 与 fragment，避免 token、
@@ -102,18 +131,11 @@ enum LaunchHackContentAnalyzer {
         guard !name.isEmpty else { return [] }
 
         var reasons: [String] = []
-        for url in evidence.urls {
-            if let component = URLComponents(string: url),
-               let last = component.percentEncodedPath.split(separator: "/").last {
-                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
-                let decodedName = encodedName.removingPercentEncoding?.lowercased() ?? encodedName
-                if name == encodedName || name == decodedName {
-                    reasons.append("本地文件名与配置 URL 路径文件名一致")
-                }
-            }
-            if LocalADBlockRule.digests(for: url).contains(name) {
-                reasons.append("本地文件名与配置 URL 的 MD5 对应")
-            }
+        if evidence.nameStems.contains(name) {
+            reasons.append("本地文件名与配置 URL 路径文件名一致")
+        }
+        if evidence.digests.contains(name) {
+            reasons.append("本地文件名与配置 URL 的 MD5 对应")
         }
         return Array(Set(reasons)).sorted()
     }
@@ -452,6 +474,17 @@ final class AppState: ObservableObject {
     @Published var launchHackUploadResultUncertain = UserDefaults.standard.bool(forKey: "ls.launchHackUploadResultUncertain")
     @Published var splash: SplashResolution?
     @Published var isBusy = false
+
+    /// 进后台时把 MCM 容器租约放掉。长任务跨几十个容器会把租约攒起来，
+    /// 挂起时仍持有容器锁，RunningBoard 会以 0xDEAD10CC 杀掉进程；批量任务
+    /// 在跑时不放，那是有意的（任务需要在后台跑完）。
+    func releaseContainerLeasesIfIdle() {
+        guard !isBusy, !backgroundWorkActive else { return }
+        channel.releaseContainerLeases()
+    }
+    /// 后台长任务（LaunchHack 扫描）正在跑：期间别叠自动复查/整库扫描，
+    /// 免得 CPU 和内存一起顶上去。
+    var backgroundWorkActive = false
     @Published var busyText = ""
     /// 真进度（清单第 22 条）：数字全部来自实际计数——有总数按
     /// 已完成/总数走条，暂时不知道总数就只报已处理数，不编百分比。
@@ -977,7 +1010,7 @@ final class AppState: ObservableObject {
         stopForegroundRecurrenceMonitor()
         checkRecipes(silent: true)
         let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            guard let self, !self.isBusy else { return }
+            guard let self, !self.isBusy, !self.backgroundWorkActive else { return }
             self.checkRecipes(silent: true)
         }
         foregroundRecurrenceTimer = timer

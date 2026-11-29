@@ -129,6 +129,10 @@ struct ContentView: View {
                 }
                 if phase == .background {
                     state.stopForegroundRecurrenceMonitor()
+                    // 挂起时还握着 MCM 容器租约会被 RunningBoard 以 0xDEAD10CC
+                    // 杀掉；没有批量任务在跑就把租约放掉。
+                    state.persistPendingScan()
+                    state.releaseContainerLeasesIfIdle()
                 }
             }
         }

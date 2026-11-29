@@ -134,6 +134,9 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 - (BOOL)fileExists:(NSString *)path;
 - (BOOL)isDirectory:(NSString *)path;
 
+/// 放掉所有 MCM 容器租约（进后台、没有批量任务时调用，防 0xDEAD10CC）。
+void WQMCMReleaseLeases(void);
+
 @end
 
 NS_ASSUME_NONNULL_END

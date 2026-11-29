@@ -428,6 +428,16 @@ BOOL MCMHostIsMobileHouseArrest(void) {
     return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobile.MobileHouseArrest"];
 }
 
+/// 把攒下的 MCM 容器租约全部放掉。长任务（还原/清零）跨几十个容器连续跑时
+/// 这些租约会一直留着；应用一被挂起，系统会以 0xDEAD10CC（挂起时仍持有
+/// 文件/容器锁）把进程杀掉。进后台且没有批量任务在跑时调用。
+void WQMCMReleaseLeases(void) {
+    NSMutableDictionary *leases = MCMActiveLeases();
+    @synchronized (leases) {
+        [leases removeAllObjects];
+    }
+}
+
 NSString *MCMActivateContainerPath(uint64_t cls, NSString *identifier, BOOL group, NSString **error) {
     // The upstream build is signed with its own bundle identifier, so the old MHA-only
     // guard rejected every lookup in this build. MCM itself does not require
