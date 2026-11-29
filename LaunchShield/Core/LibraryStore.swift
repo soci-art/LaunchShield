@@ -307,7 +307,7 @@ enum WriteBudget {
         let used = UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes")
         UserDefaults.standard.set(used + 512 * 1024 * 1024, forKey: "ls.writeBudgetOverrideBytes")
         UserDefaults.standard.set(UserDefaults.standard.string(forKey: "ls.writeBudgetDay"), forKey: "ls.writeBudgetOverrideDay")
-    }}
+    }
 
     static var exhausted: Bool {
         lock.lock()
