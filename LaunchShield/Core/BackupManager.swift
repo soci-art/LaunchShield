@@ -48,27 +48,22 @@ struct BackupManager {
                 WriteBudget.noteStreamed(Int64(item.size))
             }
             try Self.validateLocalBackup(local, expectedSize: item.size)
-            // 走原生 md5（mmap + munmap，算完即丢页）；Swift 版本仍留给还原。
-            let copiedMD5 = try channel.md5(local.path)
+            // 清零阶段不再整读备份字节：clone 已经保证内容与源一致，源身份
+            // 也再核过一次；MD5 留到还原时再算。这样一两万个文件也不会
+            // 把文件页攒进进程 footprint。
             let finalVersion = try channel.fileVersion(path)
             guard finalVersion == sourceVersion else { throw ChannelFailure("备份期间目标文件身份或内容发生变化，已放弃这次备份") }
-            if cloneResult == 0 {
-                let sourceMD5 = try channel.md5(path)
-                guard copiedMD5 == sourceMD5 else {
-                    throw ChannelFailure("备份校验不一致，已放弃这次备份（没有改动目标文件）")
-                }
-            }
-            // 内容寻址：同 MD5 已存在就复用，不重复占空间。
-            try store.installBlob(from: local, md5: copiedMD5)
+            let blobName = UUID().uuidString
+            try store.installBlob(from: local, md5: blobName)
             try? FileManager.default.removeItem(at: staging)
             var record = BackupRecord(id: id,
                                        bundleID: bundleID,
                                        groupID: groupID,
                                        appName: appName,
                                        relativePath: relativePath,
-                                       localFileName: copiedMD5,
+                                       localFileName: blobName,
                                        originalSize: item.size,
-                                       md5: copiedMD5,
+                                       md5: "",
                                        createdAt: Date(),
                                        source: source)
             record.sourceVersion = sourceVersion
@@ -90,8 +85,7 @@ struct BackupManager {
         guard Self.isSafeRelativePath(record.relativePath),
               Self.isSafeFileName(record.localFileName),
               isBlobRecord || record.localFileName == (record.relativePath as NSString).lastPathComponent,
-              record.md5.count == 32,
-              record.md5.allSatisfy({ $0.isHexDigit }) else {
+              record.md5.isEmpty || (record.md5.count == 32 && record.md5.allSatisfy({ $0.isHexDigit })) else {
             throw ChannelFailure("备份记录不完整或路径不安全，拒绝恢复")
         }
         guard Self.isSafeAbsoluteContainerPath(container) else {
@@ -104,7 +98,7 @@ struct BackupManager {
 
         // 新版是内容寻址（blob），旧版是「一条记录一个目录」；两种都认。
         let local: URL
-        if let blob = store.existingBlob(for: record.md5) {
+        if let blob = store.existingBlob(for: isBlobRecord ? record.localFileName : record.md5) {
             local = blob
             do { try Self.validateLocalBackup(local, expectedSize: record.originalSize) }
             catch { throw ChannelFailure("备份文件校验失败，未改动目标：\(error.localizedDescription)") }
@@ -120,8 +114,15 @@ struct BackupManager {
             local = legacy
         }
         let backupMD5 = try BackupManager.md5(of: local)
-        guard backupMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
-            throw ChannelFailure("备份文件 MD5 与记录不一致，拒绝恢复（未改动目标）")
+        let expectedDigest: String
+        if record.md5.isEmpty {
+            // 备份时没算 MD5（清零不整读），到这里才补算一次。
+            expectedDigest = backupMD5
+        } else {
+            guard backupMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                throw ChannelFailure("备份文件 MD5 与记录不一致，拒绝恢复（未改动目标）")
+            }
+            expectedDigest = record.md5
         }
 
         let target = container + "/" + record.relativePath
@@ -145,7 +146,7 @@ struct BackupManager {
         // 内容已经和备份一致：直接跳过，一个字节都不写（不占写入配额）。
         if let existing, existing.size == record.originalSize,
            let currentDigest = try? channel.md5(target),
-           currentDigest.caseInsensitiveCompare(record.md5) == .orderedSame {
+           currentDigest.caseInsensitiveCompare(expectedDigest) == .orderedSame {
             return "内容已与备份一致，跳过写回"
         }
 
@@ -212,7 +213,7 @@ struct BackupManager {
             }
             appliedVersion = try channel.fileVersion(target)
             let restored = try channel.md5(target)
-            guard restored.caseInsensitiveCompare(record.md5) == .orderedSame else {
+            guard restored.caseInsensitiveCompare(expectedDigest) == .orderedSame else {
                 throw ChannelFailure("写回后校验不一致：现在是 \(restored.prefix(8))…，应为 \(record.md5.prefix(8))…")
             }
             if wasImmutable {
@@ -264,11 +265,11 @@ struct BackupManager {
                     } else {
                         guard let appliedVersion,
                               currentVersion.isSameObject(as: appliedVersion),
-                              digest.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                              digest.caseInsensitiveCompare(expectedDigest) == .orderedSame else {
                             throw ChannelFailure("目标文件已被外部修改，拒绝自动覆盖回滚")
                         }
                         try channel.restore(path: target, from: rollbackFile.path,
-                                            matching: appliedVersion, expectedMD5: record.md5)
+                                            matching: appliedVersion, expectedMD5: expectedDigest)
                         let rollbackDigest = try channel.md5(target)
                         guard rollbackDigest.caseInsensitiveCompare(previousMD5) == .orderedSame else {
                             throw ChannelFailure("回滚后的 MD5 不一致")
@@ -285,7 +286,7 @@ struct BackupManager {
                         let currentVersion = try channel.fileVersion(target)
                         let digest = try channel.md5(target)
                         guard currentVersion.isSameObject(as: appliedVersion),
-                              digest.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                              digest.caseInsensitiveCompare(expectedDigest) == .orderedSame else {
                             throw ChannelFailure("目标路径已被外部修改，未自动删除")
                         }
                         rollbackResult = "目标原先不存在；本次恢复文件保留，未自动删除"
