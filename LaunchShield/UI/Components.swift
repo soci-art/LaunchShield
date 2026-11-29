@@ -279,6 +279,7 @@ struct LogPreview: View {
                             Text(line.message)
                                 .font(.system(size: 12))
                                 .foregroundStyle(Color.primaryText.opacity(0.88))
+                                .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(Format.time(line.date))
                                 .font(.system(size: 9, design: .monospaced))
@@ -290,7 +291,12 @@ struct LogPreview: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // 高度固定死：日志一行行进来时条数和折行都在变，卡片跟着
+        // 忽高忽低，会把下面的应用更新、清除缓存挤得上下跳。
+        // 238 = 上下边距 32 + 4 条 ×（消息最多 2 行 30 + 间隔 3
+        // + 时间 11）+ 条间隔 30；消息在预览里最多 2 行，全文去
+        // 日志页看。这样不管进来什么日志，卡片一样高。
+        .frame(maxWidth: .infinity, minHeight: 238, maxHeight: 238, alignment: .topLeading)
         .panel()
     }
 }

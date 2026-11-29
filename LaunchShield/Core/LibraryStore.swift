@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct LibraryFile: Codable {
     var recipes: [Recipe] = []
@@ -40,6 +41,10 @@ final class LibraryStore {
     /// 两万个文件时写入量是 O(n²)，几十 GB 都花在重写索引上；这里
     /// 改成追加一行，收尾或下一次 save 时再合并回 library.json。
     private var journalURL: URL { root.appendingPathComponent("backups.journal") }
+    /// 日志/索引的互斥：17/18 上同样存在“追加与合并并发”的窗口。
+    private let lock = NSRecursiveLock()
+    /// 常驻日志 fd：不再每条记录开一个 FileHandle。
+    private var journalFD: Int32 = -1
     private(set) var loadFailure: String?
 
     init() {
@@ -103,7 +108,7 @@ final class LibraryStore {
         loadFailure = nil
         // 合并已完成，日志里的记录都进了 library.json；删失败也不怕，
         // 下次加载时按 id 去重会跳过重复。
-        try? FileManager.default.removeItem(at: journalURL)
+        if journalFD >= 0 { _ = ftruncate(journalFD, 0); _ = fsync(journalFD) }
     }
 
     /// Register a backup record durably before its source file is modified.
@@ -130,15 +135,22 @@ final class LibraryStore {
                 NSLocalizedDescriptionKey: "备份记录含换行，无法写入日志"
             ])
         }
-        if !FileManager.default.fileExists(atPath: journalURL.path) {
-            FileManager.default.createFile(atPath: journalURL.path, contents: nil)
+        if journalFD < 0 { journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644) }
+        guard journalFD >= 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "备份登记日志无法打开"])
         }
-        let handle = try FileHandle(forWritingTo: journalURL)
-        defer { try? handle.close() }
-        _ = try handle.seekToEnd()
-        try handle.write(contentsOf: data)
-        try handle.write(contentsOf: Data([UInt8(0x0A)]))
-        try handle.synchronize()
+        let end = lseek(journalFD, 0, SEEK_END)
+        if end > 0 {
+            var last: UInt8 = 0
+            if pread(journalFD, &last, 1, end - 1) == 1, last != 0x0A {
+                try JournalWriter.writeAll(Data([0x0A]), to: journalFD)
+            }
+        }
+        try JournalWriter.writeAll(data, to: journalFD)
+        try JournalWriter.writeAll(Data([0x0A]), to: journalFD)
+        if fsync(journalFD) != 0 {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "备份登记日志同步失败"])
+        }
     }
 
     /// Best-effort save for non-destructive metadata updates. Critical
@@ -161,5 +173,20 @@ final class LibraryStore {
 
     func backupDirectoryURL(for id: UUID) -> URL {
         backupRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+}
+
+
+enum JournalWriter {
+    static func writeAll(_ data: Data, to fd: Int32) throws {
+        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let n = write(fd, base.advanced(by: offset), raw.count - offset)
+                if n <= 0 { throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "备份登记日志写入失败"]) }
+                offset += n
+            }
+        }
     }
 }

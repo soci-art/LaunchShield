@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showAppPicker = false
+    @State private var showCheckPicker = false
     @State private var showWhitelist = false
     @State private var showTutorial = false
     @State private var showAnnouncement = false
@@ -148,6 +149,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAppPicker) {
             AppPickerView().environmentObject(state)
+        }
+        .sheet(isPresented: $showCheckPicker) {
+            AppPickerView(mode: .check).environmentObject(state)
         }
         .sheet(isPresented: $showWhitelist) {
             AppWhitelistView().environmentObject(state)
@@ -791,9 +795,10 @@ struct ContentView: View {
                 }
             }
             Divider().overlay(Color.primaryText.opacity(0.07))
+            // 只保留手动勾选：打开应用列表逐个勾上；勾选状态跨启动保留。
             HStack {
-                smallButton(state.allUserAppsChecked ? "取消批量选择" : "批量选择应用", symbol: "checklist") {
-                    if requireSign() { state.toggleCheckAllUserApps() }
+                smallButton("手动勾选", symbol: "list.bullet") {
+                    if requireSign() { showCheckPicker = true }
                 }
                 Spacer(minLength: 0)
             }

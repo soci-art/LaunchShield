@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct AppPickerView: View {
+    /// target＝选单个目标应用（点一行就定、关页）；
+    /// check＝手动勾选（点一行勾上/取消，可勾多个，点「完成」才关页）。
+    enum Mode { case target, check }
+    var mode: Mode = .target
+
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
 
@@ -20,10 +25,10 @@ struct AppPickerView: View {
     }
 
     var body: some View {
-        // 每渲染一次只筛一次：原来 ForEach 里用 filtered.last 判分隔线，
-        // 每一行都会把整个列表重新筛一遍。
+        // 每渲染一次只筛一次。原来 ForEach 里用 filtered.last 判断分隔线，
+        // 每一行都会把整个列表重新筛一遍，应用一多，列表就很卡。
         let rows = filtered
-        return SheetPage("选择目标应用") {
+        return SheetPage(mode == .check ? "手动勾选" : "选择目标应用") {
             VStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -59,14 +64,18 @@ struct AppPickerView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(rows) { container in
                             Button {
-                                state.select(container)
-                                dismiss()
+                                if mode == .check {
+                                    state.toggleChecked(container.bundleID)
+                                } else {
+                                    state.select(container)
+                                    dismiss()
+                                }
                             } label: {
                                 row(container)
                             }
                             .buttonStyle(.plain)
-                            .disabled(state.isWhitelisted(container.bundleID))
-                            .opacity(state.isWhitelisted(container.bundleID) ? 0.45 : 1)
+                            .disabled(rowDisabled(container))
+                            .opacity(rowDisabled(container) ? 0.45 : 1)
                             if container.id != rows.last?.id {
                                 Divider()
                                     .overlay(Color.primaryText.opacity(0.06))
@@ -78,15 +87,43 @@ struct AppPickerView: View {
                     .panel()
                 }
 
+                if mode == .check {
+                    HStack {
+                        Text("已勾选 \(state.checkedIDs.count) 个应用（游戏除外）")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color.secondaryText)
+                        Spacer()
+                        Button {
+                            dismiss()
+                        } label: {
+                            Text("完成")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color.accentCyan)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .background(Color.accentWash.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
             }
             .padding(20)
         }
         .appAlert(state)
         .onAppear {
-            if state.containers.isEmpty {
-                state.refreshContainers()
-            }
+            // 打开选择页就强制刷一次：容器列表现在有 5 分钟缓存，
+            // 不强制的话，刚装/刚删的应用要等缓存过期才看得到。
+            state.refreshContainers()
         }
+    }
+
+    /// 白名单应用两个模式都不让点；手动勾选模式里游戏也不让勾
+    /// （勾选处理一直是游戏除外，和一键勾选同口径）。
+    private func rowDisabled(_ container: ContainerInfo) -> Bool {
+        if state.isWhitelisted(container.bundleID) { return true }
+        if mode == .check && container.isGame { return true }
+        return false
     }
 
     private func row(_ container: ContainerInfo) -> some View {
@@ -120,7 +157,7 @@ struct AppPickerView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(Color.primaryText.opacity(0.07), in: Capsule())
-            } else if state.targetChosen, container.bundleID == state.target.bundleID {
+            } else if mode == .target, state.targetChosen, container.bundleID == state.target.bundleID {
                 // 重设计定稿：当前应用用青色对勾圆，不再用文字标。
                 ZStack {
                     Circle().fill(Color.accentCyan)

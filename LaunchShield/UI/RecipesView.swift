@@ -7,6 +7,7 @@ import SwiftUI
 struct RecipesView: View {
     @EnvironmentObject private var state: AppState
     @State private var showClearMissing = false
+    @State private var showEndGuardAll = false
     @State private var appToEndGuard: String?
 
     var body: some View {
@@ -26,6 +27,9 @@ struct RecipesView: View {
                                 topButton("清除不见的（\(missingCount)）", symbol: "trash", tint: Color.red) {
                                     showClearMissing = true
                                 }
+                            }
+                            topButton("全部结束守护", symbol: "shield.slash", tint: Color.red) {
+                                showEndGuardAll = true
                             }
                             Spacer()
                         }
@@ -60,7 +64,16 @@ struct RecipesView: View {
         }
         // 弹窗重构（Grace 2026-11-26）：确认框统一走居中卡片对话框。
         .overlay {
-            if showClearMissing {
+            if showEndGuardAll {
+                AppDialog(icon: "shield", iconTint: .red,
+                          title: "结束全部守护？",
+                          message: "所有应用的守护条目会全部移除，冻结的文件和文件夹都会解冻。文件还是 0 字节，应用自己会重新生成，广告可能再出现。白名单里的应用不动。",
+                          actions: [AppDialogAction(title: "全部结束守护", style: .destructive) {
+                              showEndGuardAll = false
+                              state.endGuardAll()
+                          }],
+                          onCancel: { showEndGuardAll = false })
+            } else if showClearMissing {
                 AppDialog(icon: "trash", iconTint: .red,
                           title: "清除文件不见了的条目？",
                           message: "这些文件已经不在了，清掉只是把名单删干净，守护不再白查它们。",
@@ -149,6 +162,18 @@ struct RecipesView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
+                // 冻结状态标：直接按这一行条目的冻结数算，冻上、解冻
+                // 后复查一更新就跟着变（全部解冻、复发补冻都走复查）。
+                // 只有文件夹守护的应用没有文件条目可算，不标。
+                if !group.items.isEmpty {
+                    if frozen == group.items.count {
+                        StatusBadge(text: "已冻结", tint: Color.accentCyan)
+                    } else if frozen == 0 {
+                        StatusBadge(text: "未冻结", tint: Color.secondaryText)
+                    } else {
+                        StatusBadge(text: "部分冻结", tint: .orange)
+                    }
+                }
                 if recurred > 0 {
                     StatusBadge(text: "有复发", tint: .orange)
                 } else if missing > 0 && missing == group.items.count && !group.items.isEmpty {

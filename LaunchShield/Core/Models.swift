@@ -19,7 +19,10 @@ struct ContainerInfo: Identifiable, Hashable {
 
     var id: String { bundleID }
     /// 商店分类里带 game 的就是游戏；分类拿不到时按不是游戏算，不误伤。
-    var isGame: Bool { category.lowercased().contains("game") }
+    var isGame: Bool {
+        let text = category.lowercased()
+        return text.contains("game") || text.contains("6014") || text.contains("游戏")
+    }
 }
 
 enum FileKind {
@@ -477,7 +480,7 @@ struct RecipeStatus {
     let detail: String
 }
 
-struct TargetFile: Identifiable, Hashable {
+struct TargetFile: Identifiable, Hashable, Codable {
     let path: String
     let relativePath: String
     let group: String
