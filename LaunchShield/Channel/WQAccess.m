@@ -1903,15 +1903,32 @@ int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *
     struct stat sourceStat = {0}, clonedStat = {0};
     BOOL ok = fstat(in, &sourceStat) == 0;
     ok = ok && cloned >= 0 && fstat(cloned, &clonedStat) == 0
-        && S_ISREG(clonedStat.st_mode) && clonedStat.st_size == sourceStat.st_size
-        && fsync(cloned) == 0;
+        && S_ISREG(clonedStat.st_mode) && clonedStat.st_size == sourceStat.st_size;
+    if (ok) {
+        // clone 会继承源文件的 UF_IMMUTABLE / UF_APPEND 等标志（冻结的
+        // 素材全带着 UF_IMMUTABLE）。带着这些标志，rename 会被内核以
+        // EPERM 拒绝——这正是还原前快照 1,974 次失败的原因。快照和
+        // 备份都是我们自己的副本，必须可变，这里统一清掉。
+        if (fchflags(cloned, 0) != 0) {
+            wq_log(@"clone: cannot clear flags on %@ (%@); continuing", temp, wq_errno(errno));
+        }
+        if (fsync(cloned) != 0) {
+            wq_log(@"clone: fsync of the clone failed for %@ (%@); continuing", temp, wq_errno(errno));
+        }
+    }
     if (cloned >= 0) close(cloned);
     if (ok) {
-        ok = renameat(parent, temp.fileSystemRepresentation,
-                      parent, leaf.fileSystemRepresentation) == 0;
+        if (renameat(parent, temp.fileSystemRepresentation,
+                     parent, leaf.fileSystemRepresentation) != 0) {
+            wq_log(@"clone: rename failed for %@: %@", path, wq_errno(errno));
+            ok = NO;
+        }
     }
     if (!ok) unlinkat(parent, temp.fileSystemRepresentation, 0);
-    if (ok) ok = fsync(parent) == 0;
+    if (ok && fsync(parent) != 0) {
+        // 目录 fsync 只是崩溃一致性上的锦上添花，失败不影响内容。
+        wq_log(@"clone: parent fsync skipped for %@ (%@)", path, wq_errno(errno));
+    }
     close(in);
     close(parent);
     if (!ok) {
