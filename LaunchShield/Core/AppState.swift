@@ -2342,7 +2342,7 @@ final class AppState: ObservableObject {
             for (index, targetFile) in targets.enumerated() {
                 if self.longOperationExpired { paused = true; break }
                 // 每 100 个放掉一批容器租约，长批量不会拖着租约被系统杀。
-                if index > 0, index % 50 == 0 {
+                if index > 0, index % 20 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
                     if WriteBudget.exhausted {
@@ -2352,7 +2352,7 @@ final class AppState: ObservableObject {
                     }
                 }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
-                if index > 0, index % 50 == 0 {
+                if index > 0, index % 20 == 0 {
                     // 长批量里 malloc 释放的页不会自动还给系统，footprint 会随
                     // 文件数线性涨；每 50 个把闲置页交还，内存只跟活跃对象有关，
                     // 上万个文件也不会撞单进程上限。
@@ -2361,7 +2361,7 @@ final class AppState: ObservableObject {
                     let afterMB = self.footprintMB()
                     let delta = max(0, afterMB - lastMemorySampleMB)
                     lastMemorySampleMB = afterMB
-                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/50，交还 \(max(0, beforeMB - afterMB)) MB", .info)
+                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/20，交还 \(max(0, beforeMB - afterMB)) MB", .info)
                     if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
@@ -2385,7 +2385,7 @@ final class AppState: ObservableObject {
                 // 出错时把阶段带进日志：同一个「清不动」可能是备份、登记、
                 // 解冻、写前复查或截断任何一步，不标出来只能猜。
                 var stage = "检查"
-                let memSample = index % 50 == 0
+                let memSample = index % 20 == 0
                 let memIterationStart = memSample ? self.footprintMB() : 0
                 var memAfterTruncate = 0
                 var memAfterClearLog = 0
@@ -2478,7 +2478,9 @@ final class AppState: ObservableObject {
                         }
                     }
                     // 已经是 0 字节且原本未冻结的文件不做额外冻结，避免制造没有守护记录的锁。
-                    if size > 0 || wasImmutable {
+                    if self.footprintMB() >= self.memoryGuardMB {
+                        // 内存已接近上限：先不冻结，避免 chflags 批量把 footprint 顶过线。
+                    } else if size > 0 || wasImmutable {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
                     if self.channel.isImmutable(targetFile.path) {
@@ -2752,7 +2754,7 @@ final class AppState: ObservableObject {
                 if self.longOperationExpired { paused = true; break }
                 // 每 40 个一批：放掉容器租约。挂起时不会拖着几十个 MCM
                 // 租约被杀，重启后也能接着跑。
-                if processed > startIndex, processed % 40 == 0 {
+                if processed > startIndex, processed % 20 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
                     if processed % 200 == 0 {
