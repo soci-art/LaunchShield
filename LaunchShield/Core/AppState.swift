@@ -2506,7 +2506,17 @@ final class AppState: ObservableObject {
                                                     localFileName: "", originalSize: size,
                                                     md5: "", createdAt: Date(),
                                                     source: targetFile.group)
+                            // 冻结文件先解冻：带 UF_IMMUTABLE 的文件打不开 O_RDWR，
+                            // 原生的「校验＋截断＋冻结」会在第一步就被拒。解冻会改
+                            // ctime，所以身份要在解冻之后再抓一次，否则校验必然失败。
+                            if wasImmutable {
+                                stage = "解冻"
+                                try self.channel.setImmutable(targetFile.path, false)
+                            }
                             fast.sourceVersion = try self.channel.fileVersion(targetFile.path)
+                            if let version = fast.sourceVersion {
+                                try self.channel.clearAndFreeze(targetFile.path, matching: version)
+                            }
                             record = fast
                         } else {
                             record = try autoreleasepool {
@@ -2530,27 +2540,34 @@ final class AppState: ObservableObject {
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
                         // 这里只复查文件身份（inode/大小/时间），不再把整份
                         // 素材重算一遍 MD5——大视频上这一遍就是几十 MB 的读。
-                        let postBackupVersion = try self.channel.fileVersion(targetFile.path)
-                        guard let sourceVersion = record.sourceVersion,
-                              postBackupVersion.isSameObject(as: sourceVersion) else {
-                            throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
-                        }
-                        if wasImmutable {
-                            stage = "解冻"
-                            try self.channel.setImmutable(targetFile.path, false)
-                            self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
-                        }
-                        stage = "写前复查"
-                        guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
-                              !preWriteItem.isDirectory, !preWriteItem.isSymlink,
-                              preWriteItem.size == record.originalSize else {
-                            throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
+                        // 极速模式下这三步已经由原生的那一次调用做完（同一把
+                        // 文件锁里校验、截断、冻结），再查一次反而会因为文件已被
+                        // 截断而误判成「发生了变化」。
+                        if !self.fastMode {
+                            let postBackupVersion = try self.channel.fileVersion(targetFile.path)
+                            guard let sourceVersion = record.sourceVersion,
+                                  postBackupVersion.isSameObject(as: sourceVersion) else {
+                                throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
+                            }
+                            if wasImmutable {
+                                stage = "解冻"
+                                try self.channel.setImmutable(targetFile.path, false)
+                                self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
+                            }
+                            stage = "写前复查"
+                            guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
+                                  !preWriteItem.isDirectory, !preWriteItem.isSymlink,
+                                  preWriteItem.size == record.originalSize else {
+                                throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
+                            }
                         }
                         // truncate(_:matching:expectedMD5:) 在真正写入前会再核对
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
                         stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
-                        try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
+                        if !self.fastMode {
+                            try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
+                        }
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
                         memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {

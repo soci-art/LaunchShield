@@ -1461,6 +1461,21 @@ int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *
     return 1;
 }
 
+BOOL wq_clear_and_freeze_if_unchanged(NSString *path, NSDictionary *expected, NSString **errorText)
+{
+    WQMutation mutation;
+    if (!wq_mutation_open(path, expected, &mutation, O_RDWR, errorText)) return NO;
+    BOOL ok = lseek(mutation.fd, 0, SEEK_SET) >= 0 && ftruncate(mutation.fd, 0) == 0;
+    if (ok && fchflags(mutation.fd, UF_IMMUTABLE) != 0) {
+        ok = NO;
+        if (errorText) *errorText = wq_errno(errno);
+    }
+    close(mutation.fd);
+    mutation.fd = -1;
+    wq_mutation_close(&mutation);
+    return ok;
+}
+
 BOOL wq_truncate_if_unchanged_without_backup(NSString *path, NSDictionary *expected, NSString **errorText)
 {
     WQMutation mutation;

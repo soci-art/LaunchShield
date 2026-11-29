@@ -199,6 +199,13 @@ final class Channel {
         guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
     }
 
+    /// 极速模式：校验 + 截断 + 冻结一次完成（一次通道往返）。
+    func clearAndFreeze(_ path: String, matching sourceVersion: ChannelFileVersion?) throws {
+        guard let sourceVersion else { throw ChannelFailure("缺少文件身份记录，已取消去除") }
+        let op = raw.clearAndFreezeFile(path, expectingVersion: sourceVersion.channelValues)
+        guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
+    }
+
     /// 用 APFS clone 把源文件写到目标路径：不产生数据写入（不占每天
     /// 的写入配额）。返回 1 成功、0 不支持（调用方改走流式拷贝）、-1 失败。
     func cloneToPath(_ path: String, from source: String, expectingVersion: ChannelFileVersion?) -> Int32 {

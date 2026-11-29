@@ -116,6 +116,8 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 - (WQOp *)truncateFile:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
 /// 清零用：调用方已经握着核对过的备份，这里不再做原生写前快照和逐文件 fsync。
 - (WQOp *)truncateFileWithoutBackup:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
+/// 极速模式：校验 + 截断 + 冻结一次完成（一次通道往返）。
+- (WQOp *)clearAndFreezeFile:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
 /// APFS clone：1 = 已克隆（不占写入配额）、0 = 不支持（调用方改走流式拷贝）、-1 = 失败。
 - (int)cloneFromLocalFile:(NSString *)path
                    source:(NSString *)source

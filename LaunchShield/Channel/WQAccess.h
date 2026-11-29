@@ -340,6 +340,10 @@ int wq_clone_from_file(NSString *path, NSString *source,
 
 /// Empties the file without the native rollback snapshot or a per-file fsync.
 /// Callers that already hold a verified backup take this path in long batches.
+/// 极速模式：身份校验 + 截断 + 冻结一次完成（长批量里少两次通道往返）。
+BOOL wq_clear_and_freeze_if_unchanged(NSString *path, NSDictionary<NSString *, NSNumber *> *_Nullable expected,
+                                      NSString *_Nullable *_Nullable errorText);
+
 BOOL wq_truncate_if_unchanged_without_backup(NSString *path,
                                              NSDictionary<NSString *, NSNumber *> *_Nullable expected,
                                              NSString **_Nullable errorText);
