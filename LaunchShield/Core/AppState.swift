@@ -378,6 +378,45 @@ final class AppState: ObservableObject {
     @Published var directoryGuards: [DirectoryGuard] = []
     @Published var backups: [BackupRecord] = []
     @Published var scanTargets: [TargetFile] = []
+
+    // MARK: - 未完成扫描落盘（重开 App 不用重新扫描）
+
+    private var pendingScanURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("LaunchShield", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("pending-scan.json")
+    }
+
+    struct PendingScanSnapshot: Codable {
+        let savedAt: Date
+        let targets: [TargetFile]
+    }
+
+    /// 把当前待清除清单落盘：扫描完成、内存闸门暂停、进后台时都存一份，
+    /// 重开 App 直接接着清，不用重新扫描。
+    func persistPendingScan() {
+        guard !scanTargets.isEmpty else {
+            try? FileManager.default.removeItem(at: pendingScanURL)
+            return
+        }
+        let snapshot = PendingScanSnapshot(savedAt: Date(), targets: scanTargets)
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? data.write(to: pendingScanURL, options: .atomic)
+    }
+
+    private func loadPendingScan() {
+        guard let data = try? Data(contentsOf: pendingScanURL),
+              let snapshot = try? JSONDecoder().decode(PendingScanSnapshot.self, from: data),
+              !snapshot.targets.isEmpty else { return }
+        scanTargets = snapshot.targets
+        log("已恢复上次未完成的扫描：\(snapshot.targets.count) 个待清除文件，不用重新扫描", .notice)
+    }
+
+    func discardPendingScan() {
+        try? FileManager.default.removeItem(at: pendingScanURL)
+    }
     /// 第 95 条：路径模板命中的文件，单独收着待用户确认；确认前不进
     /// 待处理清单、不参与自动清理和守护巡查。第 97 条的结构指纹命中
     /// （viaFingerprint）、第 98 条的穿山甲索引命中（viaIndex）也并进
@@ -516,6 +555,7 @@ final class AppState: ObservableObject {
                 self.fullScanProgress = (done: done, total: total)
             }
         }
+        loadPendingScan()
     }
 
     /// 用户在全盘扫描确认卡上点了开始/先不：把答复递给底层等着的那条线。
@@ -1390,6 +1430,7 @@ final class AppState: ObservableObject {
         let targetCount = scanTargets.count + templateTargets.count
         let markCount = launchHackMarks.count
         scanTargets.removeAll()
+        discardPendingScan()
         templateTargets.removeAll()
         launchHackMarks.removeAll()
         persistLaunchHackMarks()
@@ -2162,6 +2203,7 @@ final class AppState: ObservableObject {
                     self.log("另有模板/指纹/索引命中 \(allTemplateTargets.count) 个文件：可能认错，已单独列出，确认后才会处理", .notice)
                 }
                 self.log("扫描完成，共 \(allTargets.count) 个素材文件", .success)
+                self.persistPendingScan()
                 completion?()
             }
         }
@@ -2308,7 +2350,8 @@ final class AppState: ObservableObject {
                     self.log("清零检查点：\(index)/\(targets.count)，常驻 \(self.residentMB()) MB", .info)
                     if self.footprintMB() >= 2200 {
                         paused = true
-                        self.log("内存接近单进程上限：先停下，重新打开 App 后再点去除（已清掉的文件会跳过，不会重复备份）", .warning)
+                        self.persistPendingScan()
+                        self.log("内存接近单进程上限：先停下，重新打开 App 后再点去除（待清除清单已保存，不用重新扫描）", .warning)
                         break
                     }
                 }
@@ -2570,6 +2613,7 @@ final class AppState: ObservableObject {
                 } else {
                     self.scanTargets = []
                 }
+                self.discardPendingScan()
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {

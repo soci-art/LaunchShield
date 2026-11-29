@@ -484,7 +484,7 @@ struct RecipeStatus {
     let detail: String
 }
 
-struct TargetFile: Identifiable, Hashable {
+struct TargetFile: Identifiable, Hashable, Codable {
     let path: String
     let relativePath: String
     let group: String
