@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import UIKit
 import ImageIO
 import AVFoundation
@@ -1522,6 +1523,19 @@ final class AppState: ObservableObject {
     /// 把商店目录拿到的分类并进容器列表。图标查询本来就按 Bundle ID
     /// 批量查商店，同一次返回里的 primaryGenreName 直接拿来判游戏；
     /// LaunchServices 已有分类的保持原样，不覆盖。
+    /// 当前进程常驻内存（MB）；崩溃排查用，拿不到就 -1。
+    func residentMB() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return -1 }
+        return Int(info.resident_size / 1024 / 1024)
+    }
+
     func applyStoreGenres() {
         guard !containers.isEmpty else { return }
         for index in containers.indices where containers[index].category.isEmpty {
@@ -2272,6 +2286,9 @@ final class AppState: ObservableObject {
                     }
                 }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
+                if index > 0, index % 100 == 0 {
+                    self.log("清零检查点：\(index)/\(targets.count)，常驻 \(self.residentMB()) MB", .info)
+                }
                 // 数据库文件被所属应用常驻锁着：写尝试必然失败，还会把
                 // 界面弄出双份（构建 43 定案），直接跳过——不备份、
                 // 不清零、不冻结，也不再反复往备份里堆。
@@ -2624,6 +2641,9 @@ final class AppState: ObservableObject {
                 if processed > startIndex, processed % 40 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
+                    if processed % 200 == 0 {
+                        self.log("还原检查点：\(processed)/\(records.count)，常驻 \(self.residentMB()) MB", .info)
+                    }
                     if WriteBudget.exhausted {
                         paused = true
                         self.log("今天的写入额度已用完：还原停在文件边界，下次继续", .warning)

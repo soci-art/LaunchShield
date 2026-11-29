@@ -67,6 +67,10 @@ final class AppIconProvider {
 
     /// bundleID -> 商店分类（primaryGenreName，例如 Games）。和图标同一次
     /// lookup 顺带拿回来，用来识别游戏；不额外发请求。
+    /// bundleID -> 上次「分类查询」的时间。和图标查询分开记：图标缓存
+    /// 30 天内不重查，但分类是后加字段，不能因此一直不去补。
+    private var genreChecks: [String: TimeInterval] = [:]
+    private var genreChecksLoaded = false
     private var genres: [String: String] = [:]
     private var genresLoaded = false
     private var genresDirty = false
@@ -146,14 +150,38 @@ final class AppIconProvider {
         genresDirty = true
     }
 
-    /// 分类还没拿到、且上次查询已过期（或从没查过）时才需要再去商店。
+    private var genreChecksURL: URL {
+        cacheDir.appendingPathComponent("app-genre-checks.json")
+    }
+
+    private func loadGenreChecksIfNeeded() {
+        guard !genreChecksLoaded else { return }
+        genreChecksLoaded = true
+        guard let data = try? Data(contentsOf: genreChecksURL),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Double] else { return }
+        genreChecks = dict
+    }
+
+    private func markGenreChecked(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        genreLock.lock()
+        defer { genreLock.unlock() }
+        loadGenreChecksIfNeeded()
+        let now = Date().timeIntervalSince1970
+        for id in ids { genreChecks[id] = now }
+        if let data = try? JSONSerialization.data(withJSONObject: genreChecks) {
+            try? data.write(to: genreChecksURL, options: .atomic)
+        }
+    }
+
+    /// 分类还没拿到、且上次「分类查询」已过期（或从没查过）时才需要再查。
     func genreNeedsFetch(bundleID: String) -> Bool {
         genreLock.lock()
         defer { genreLock.unlock() }
         loadGenresIfNeeded()
-        loadStoreChecksIfNeeded()
+        loadGenreChecksIfNeeded()
         if genres[bundleID] != nil { return false }
-        guard let last = storeChecks[bundleID] else { return true }
+        guard let last = genreChecks[bundleID] else { return true }
         return Date().timeIntervalSince1970 - last >= Self.freshnessDays * 86_400
     }
 
@@ -277,6 +305,7 @@ final class AppIconProvider {
                 guard let art else { continue }
                 found[bid] = art
             }
+            markGenreChecked(Array(remaining))
             remaining = remaining.filter { found[$0] == nil }
         }
         saveGenresIfNeeded()
