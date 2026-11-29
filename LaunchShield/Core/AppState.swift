@@ -394,6 +394,9 @@ final class AppState: ObservableObject {
         let targets: [TargetFile]
     }
 
+    /// 恢复出来的待清除数量；>0 时主页显示「继续上次去除」。
+    @Published var restoredPendingCount = 0
+
     /// 把当前待清除清单落盘：扫描完成、内存闸门暂停、进后台时都存一份，
     /// 重开 App 直接接着清，不用重新扫描。
     func persistPendingScan() {
@@ -402,20 +405,32 @@ final class AppState: ObservableObject {
             return
         }
         let snapshot = PendingScanSnapshot(savedAt: Date(), targets: scanTargets)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: pendingScanURL, options: .atomic)
+        guard let data = try? JSONEncoder().encode(snapshot) else {
+            log("待清除清单编码失败，重开 App 后需要重新扫描", .warning)
+            return
+        }
+        do {
+            try data.write(to: pendingScanURL, options: .atomic)
+        } catch {
+            log("待清除清单保存失败：\(error.localizedDescription)", .warning)
+        }
     }
 
     private func loadPendingScan() {
-        guard let data = try? Data(contentsOf: pendingScanURL),
-              let snapshot = try? JSONDecoder().decode(PendingScanSnapshot.self, from: data),
-              !snapshot.targets.isEmpty else { return }
+        guard let data = try? Data(contentsOf: pendingScanURL) else { return }
+        guard let snapshot = try? JSONDecoder().decode(PendingScanSnapshot.self, from: data),
+              !snapshot.targets.isEmpty else {
+            log("上次的待清除清单无法读取（格式或版本变化），已忽略", .warning)
+            return
+        }
         scanTargets = snapshot.targets
-        log("已恢复上次未完成的扫描：\(snapshot.targets.count) 个待清除文件，不用重新扫描", .notice)
+        restoredPendingCount = snapshot.targets.count
+        log("已恢复上次未完成的扫描：\(snapshot.targets.count) 个待清除文件，点「继续去除」即可，不用重新扫描", .notice)
     }
 
     func discardPendingScan() {
         try? FileManager.default.removeItem(at: pendingScanURL)
+        restoredPendingCount = 0
     }
     /// 第 95 条：路径模板命中的文件，单独收着待用户确认；确认前不进
     /// 待处理清单、不参与自动清理和守护巡查。第 97 条的结构指纹命中

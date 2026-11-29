@@ -785,6 +785,40 @@ struct ContentView: View {
     /// 复发重冻卡再下面。素材计数在状态大卡里，这里不再重复摆方块。
     private var flowSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if state.restoredPendingCount > 0 {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle().fill(Color.accentCyan.opacity(0.14))
+                        Image(systemName: "arrow.clockwise.circle.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.accentCyan)
+                    }
+                    .frame(width: 32, height: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已恢复上次未完成的清单")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.primaryText)
+                        Text("\(state.restoredPendingCount) 个文件待清除，点「继续去除」即可，不用重新扫描")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        showClearConfirm = true
+                    } label: {
+                        Text("继续去除")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.accentCyan)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.accentWash.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(12)
+                .panel(radius: 14)
+            }
             VStack(spacing: 0) {
                 flowStep(number: 1,
                          title: "先扫描",
