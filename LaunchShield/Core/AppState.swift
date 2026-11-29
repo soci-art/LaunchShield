@@ -5097,7 +5097,7 @@ final class AppState: ObservableObject {
             }
         }
         if cleared > 0 {
-            log("\(reason)：共清掉 \(cleared) 个新冒出来的广告文件，已备份并冻结", .notice)
+            log("\(reason)：共清掉 \(cleared) 个新冒出来的广告文件，" + (fastMode ? "已清除并冻结（极速模式）" : "已备份并冻结"), .notice)
         }
         AppState.sweepInFlight = false
         if !newBackups.isEmpty || !newRecipes.isEmpty || !newGuards.isEmpty {
