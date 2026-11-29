@@ -2370,11 +2370,20 @@ final class AppState: ObservableObject {
             var timeTruncate = 0.0
 
             for (index, targetFile) in targets.enumerated() {
-                if self.longOperationExpired { paused = true; break }
+                if self.longOperationExpired {
+                    // 系统收回后台时间时的暂停以前只置 paused：清单没落盘、
+                    // 主页也不会出现「继续去除」，用户只能重新扫描。和内存
+                    // 闸门那条一样处理。
+                    paused = true
+                    self.persistPendingScan()
+                    self.restoredPendingCount = self.scanTargets.count
+                    self.log("系统收回后台时间：已停下并保留待清除清单（\(self.scanTargets.count) 个），点「继续去除」即可", .warning)
+                    break
+                }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
                 if index > 0, index % 20 == 0 {
                     // 长批量里 malloc 释放的页不会自动还给系统，footprint 会随
-                    // 文件数线性涨；每 50 个把闲置页交还，内存只跟活跃对象有关，
+                    // 文件数线性涨；每 20 个把闲置页交还，内存只跟活跃对象有关，
                     // 上万个文件也不会撞单进程上限。
                     let beforeMB = self.footprintMB()
                     _ = malloc_zone_pressure_relief(nil, 0)
