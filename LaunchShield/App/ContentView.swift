@@ -223,11 +223,9 @@ struct ContentView: View {
                           }],
                           onCancel: { showRefreezeConfirm = false })
             } else if state.offerBudgetOverride {
-                // 暂停后只给「继续」，不摆额度相关的字眼：对用户来说这就是
-                // 一次普通的暂停/继续，进度和清单都还在。
-                AppDialog(icon: "arrow.clockwise",
-                          title: "去除已暂停",
-                          message: "已清掉的文件和待清除清单都保留着。点「继续」接着清就行，剩下的会自动跳过已清掉的文件。",
+                AppDialog(icon: "exclamationmark.triangle",
+                          title: "今天的写入额度用完了",
+                          message: "继续会超出系统给单个 App 的单日写入额度，极端情况下可能被系统终止；已清掉的文件和待清除清单都会保留，重开后可继续。",
                           actions: [AppDialogAction(title: "继续", style: .destructive) {
                               state.continueAfterBudgetOverride()
                           }],
@@ -786,7 +784,7 @@ struct ContentView: View {
                         Text("未选择应用")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.primaryText)
-                        Text("先选择一个应用，再开始检测广告资源")
+                        Text("先勾选要处理的应用，再开始检测广告资源")
                             .font(.system(size: 12))
                             .foregroundStyle(Color.secondaryText)
                     }

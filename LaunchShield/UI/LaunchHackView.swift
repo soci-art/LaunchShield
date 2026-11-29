@@ -1529,7 +1529,7 @@ struct LaunchHackView: View {
                     }
                     Spacer()
                     StatusBadge(text: state.isWhitelisted(state.launchHackTarget.bundleID) ? "已排除"
-                                : (state.launchHackTargetPath == nil ? "找不到容器" : "已选择"),
+                                : (state.launchHackTargetPath == nil ? "没有容器" : "已找到"),
                                 tint: state.isWhitelisted(state.launchHackTarget.bundleID) || state.launchHackTargetPath == nil ? Color.orange : Color.accentCyan)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1563,7 +1563,7 @@ struct LaunchHackView: View {
             }
             .disabled(model.isRunning)
             if state.checkedIDs.count >= 2 {
-                Text("主页现在选了多个应用，LaunchHack 只检测单个应用，请先改成只选一个。")
+                EmptyView()
                     .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
             }
             if model.isRunning {
