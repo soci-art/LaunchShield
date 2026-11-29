@@ -5,7 +5,6 @@ struct ContentView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var showAppPicker = false
     @State private var showCheckPicker = false
     @State private var showWhitelist = false
     @State private var showTutorial = false
@@ -18,7 +17,6 @@ struct ContentView: View {
     @State private var showRefreezeConfirm = false
     @State private var showNeedScanAlert = false
     @State private var showClearScanConfirm = false
-    @State private var showSingleAppEntryAlert = false
     @State private var showClearCacheConfirm = false
     @State private var showRestoreConfirm = false
     @State private var showMismatchAlert = false
@@ -101,8 +99,8 @@ struct ContentView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
-        .appAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
-        .updateAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .appAlert(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .updateAlert(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
         .onChange(of: scenePhase) { _, phase in
             // 回到前台时补查一次更新提醒（节流在 AppState 里）：
             // 发版时应用正开着的情况，靠这次补查才不会漏弹。
@@ -127,9 +125,6 @@ struct ContentView: View {
             if state.editionMismatch {
                 showMismatchAlert = true
             }
-        }
-        .sheet(isPresented: $showAppPicker) {
-            AppPickerView().environmentObject(state)
         }
         .sheet(isPresented: $showCheckPicker) {
             AppPickerView(mode: .check).environmentObject(state)
@@ -172,12 +167,6 @@ struct ContentView: View {
                           title: "这个版本不支持你的系统",
                           message: "你装的是正式版，它只支持 iOS 26/27。你的系统是 iOS 17/18，要用内核专用版：到下面「应用更新」里打开「内核专用更新」，再点「检测更新」，就能下载内核专用版。其他功能暂时用不了。",
                           actions: [AppDialogAction(title: "知道了") { showMismatchAlert = false }],
-                          cancelTitle: nil)
-            } else if showSingleAppEntryAlert {
-                AppDialog(icon: "info.circle",
-                          title: "请选择单个应用",
-                          message: "LaunchHack 只对单个应用检测。主页现在选了多个应用，先改成只选一个再来。",
-                          actions: [AppDialogAction(title: "好") { showSingleAppEntryAlert = false }],
                           cancelTitle: nil)
             } else if showNeedScanAlert {
                 AppDialog(icon: "magnifyingglass",
@@ -622,65 +611,27 @@ struct ContentView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.secondaryText)
                 Spacer()
-                Button {
-                    if requireSign() { showAppPicker = true }
-                } label: {
-                    Text(state.checkedIDs.isEmpty ? "更换" : "浏览应用列表")
-                        .font(.system(size: state.checkedIDs.isEmpty ? 14 : 13, weight: .semibold))
-                        .foregroundStyle(Color.accentCyan)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.accentWash.opacity(0.10), in: Capsule())
-                }
-                .buttonStyle(.plain)
             }
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.primaryText.opacity(0.08))
                         .frame(width: 52, height: 52)
-                    // 第 92 条：选了单个应用时这里显示它的图标；
-                    // 没选、批量勾选时还是原来的云朵（Grace 定）。
-                    if state.checkedIDs.isEmpty && state.targetChosen,
-                       let icon = state.appIcons[state.target.bundleID] {
-                        Image(uiImage: icon)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 52, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    } else if state.checkedIDs.isEmpty && state.targetChosen {
-                        Image(systemName: "app")
-                            .font(.system(size: 22))
-                            .foregroundStyle(Color.primaryText.opacity(0.7))
-                    } else {
-                        Image(systemName: "cloud.fill")
-                            .font(.system(size: 25))
-                            .foregroundStyle(Color.primaryText.opacity(0.88))
-                    }
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 25))
+                        .foregroundStyle(Color.primaryText.opacity(0.88))
                 }
-                if state.checkedIDs.isEmpty && !state.targetChosen {
+                if state.checkedIDs.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("未选择应用")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.primaryText)
-                        Text("先选择一个应用，再开始检测广告资源")
+                        Text("先勾选要处理的应用，再开始检测广告资源")
                             .font(.system(size: 12))
                             .foregroundStyle(Color.secondaryText)
                     }
                     Spacer()
                     StatusBadge(text: "未选择", tint: .orange)
-                } else if state.checkedIDs.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(state.target.name)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color.primaryText)
-                        Text(state.isWhitelisted(state.target.bundleID) ? "已加入排除白名单" : state.target.bundleID)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.secondaryText)
-                    }
-                    Spacer()
-                    StatusBadge(text: state.isWhitelisted(state.target.bundleID) ? "已排除" : (state.targetPath == nil ? "没有容器" : "已找到"),
-                                tint: state.isWhitelisted(state.target.bundleID) || state.targetPath == nil ? .orange : .green)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("已勾选 \(state.checkedIDs.count) 个应用")
@@ -698,16 +649,28 @@ struct ContentView: View {
             smallButton("手动勾选", symbol: "list.bullet") {
                 if requireSign() { showCheckPicker = true }
             }
-            Button {
-                if state.checkedIDs.count >= 2 {
-                    showSingleAppEntryAlert = true
-                } else if requireSign() {
-                    if !state.targetChosen || state.targetPath == nil || state.isWhitelisted(state.target.bundleID) {
-                        state.alertText = "请先选择一个可访问、未加入白名单的 App。"
-                    } else {
-                        showLaunchHack = true
+            // 一键取消全部勾选（Grace 2026-11-30）：有勾选时才出现，
+            // 在「手动勾选」下面，点一下全部取消，不用进列表逐个点。
+            if !state.checkedIDs.isEmpty {
+                Button {
+                    state.clearChecked()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("取消所勾选的应用")
+                            .font(.system(size: 16, weight: .semibold))
                     }
+                    .foregroundStyle(Color.accentCoral)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(Color.accentCoral.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(.plain)
+            }
+            Button {
+                if requireSign() { showLaunchHack = true }
             } label: {
                 HStack(spacing: 12) {
                     Spacer()

@@ -225,6 +225,11 @@ final class AppState: ObservableObject {
     }
     /// 当前目标的容器路径（异步刷新缓存，界面读这个，不在渲染时现算）。
     @Published private(set) var targetPath: String?
+    /// LaunchHack 自己的目标应用（Grace 2026-11-30 定）：在 LaunchHack
+    /// 页内单独选，跟主页的目标与勾选互不影响。
+    @Published var launchHackTarget: AppTarget = .baidu
+    @Published var launchHackTargetChosen = false
+    @Published private(set) var launchHackTargetPath: String?
     /// App 排除白名单：以 Bundle ID 为唯一标识，保存在本机。
     /// 下面这份小写索引只在这里重建一次。它原来是个计算属性，每次访问都
     /// 现做 Set(appWhitelist.keys.map { ... })：白名单页排序比较器里每比较
@@ -1669,6 +1674,20 @@ final class AppState: ObservableObject {
         log("目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
     }
 
+    /// LaunchHack 页内选自己的目标应用：只动 LaunchHack 的会话与
+    /// 状态，不碰主页的扫描结果与勾选（两边互不影响）。
+    func selectLaunchHackTarget(_ container: ContainerInfo) {
+        if launchHackTargetChosen, !launchHackTarget.bundleID.isEmpty,
+           launchHackTarget.bundleID.caseInsensitiveCompare(container.bundleID) != .orderedSame {
+            deleteLaunchHackGallerySession()
+        }
+        launchHackTarget = AppTarget(bundleID: container.bundleID, name: container.name)
+        launchHackTargetChosen = true
+        launchHackTargetPath = container.path
+        launchHackUploadMessage = ""
+        log("LaunchHack 目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
+    }
+
     // MARK: - 勾选范围
 
     var checkedContainers: [ContainerInfo] {
@@ -1976,6 +1995,18 @@ final class AppState: ObservableObject {
         } else {
             checkedIDs.insert(bundleID)
         }
+        beforeSnapshots = [:]
+        afterSnapshots = [:]
+        candidates = []
+        selectedCandidatePaths = []
+        scanTargets = []
+    }
+
+    /// 一键取消全部勾选（Grace 2026-11-30）：跟逐个取消一样，
+    /// 勾选变了就把上次的扫描结果一并作废。
+    func clearChecked() {
+        guard !checkedIDs.isEmpty else { return }
+        checkedIDs = []
         beforeSnapshots = [:]
         afterSnapshots = [:]
         candidates = []
