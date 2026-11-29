@@ -2384,7 +2384,7 @@ final class AppState: ObservableObject {
                 if index > 0, index % 20 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
-                    if WriteBudget.exhausted {
+                    if !useFastMode, WriteBudget.exhausted {
                         paused = true
                         self.log("今天的写入额度已用完：清零停在文件边界，下次继续", .warning)
                         break
@@ -2774,7 +2774,7 @@ DispatchQueue.main.async {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    if WriteBudget.exhausted {
+                    if !useFastMode, WriteBudget.exhausted {
                         self.offerBudgetOverride = true
                     } else {
                         self.presentCompletionAlert("已暂停：内存接近单进程上限或系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
