@@ -2444,7 +2444,7 @@ final class AppState: ObservableObject {
                     self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/20，交还 \(max(0, beforeMB - afterMB)) MB", .info)
                     // 写入配额：iOS 对单 App 每天有写入上限，撞线会被系统杀掉。
                     // 到线只在文件边界暂停，清单留着，用户可以在弹窗里放行。
-                    if WriteBudget.exhausted {
+                    if !useFastMode, WriteBudget.exhausted {
                         paused = true
                         self.persistPendingScan()
                         self.restoredPendingCount = self.scanTargets.count
@@ -2842,7 +2842,7 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    if WriteBudget.exhausted {
+                    if !useFastMode, WriteBudget.exhausted {
                         // 只给「继续」，不解释额度。
                         self.offerBudgetOverride = true
                     } else if self.longOperationExpired {
