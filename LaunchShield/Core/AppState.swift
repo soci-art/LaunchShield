@@ -2306,7 +2306,11 @@ final class AppState: ObservableObject {
     func clearLaunchHackMarked() {
         let marked = scanTargets.filter { $0.group == Self.launchHackTargetGroup }
         guard !marked.isEmpty else {
-            alertText = "还没有标记好的广告。先在素材墙里点开素材，认出是广告就标记它，再回来去除。"
+            // 极速模式会把已标记的文件清成 0 字节并冻结，同步时被跳过；
+            // 这时不该说“没有标记”，而是明确它们已经处理过了。
+            alertText = launchHackMarks.isEmpty
+                ? "还没有标记好的广告。先在素材墙里点开素材，认出是广告就标记它，再回来去除。"
+                : "标记的文件已经清除并冻结，不需要再处理；要重新标记请先在素材墙里取消旧标记。"
             return
         }
         performClear(onlyGroup: Self.launchHackTargetGroup)
