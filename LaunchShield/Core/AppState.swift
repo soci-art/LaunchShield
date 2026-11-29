@@ -886,7 +886,7 @@ final class AppState: ObservableObject {
                         self.sweepAdDirectories(reason: "快捷指令复查") { cleared in
                             self.checkRecipes(silent: true)
                             let text = cleared > 0
-                                ? "复查完成：清掉 \(cleared) 个新冒出来的广告文件，都已" + (fastMode ? "清除并冻结（极速模式）" : "备份并冻结")
+                                ? "复查完成：清掉 \(cleared) 个新冒出来的广告文件，都已" + (self.fastMode ? "清除并冻结（极速模式）" : "备份并冻结")
                                 : "复查完成：没有新冒出来的广告文件"
                             self.log("快捷指令复查：\(text)", .notice)
                             completion(text)
