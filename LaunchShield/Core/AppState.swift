@@ -2365,8 +2365,10 @@ final class AppState: ObservableObject {
                     // 长批量里 malloc 释放的页不会自动还给系统，footprint 会随
                     // 文件数线性涨；每 50 个把闲置页交还，内存只跟活跃对象有关，
                     // 上万个文件也不会撞单进程上限。
+                    let beforeMB = self.footprintMB()
                     _ = malloc_zone_pressure_relief(nil, 0)
-                    self.log("清零检查点：\(index)/\(targets.count)，常驻 \(self.residentMB()) MB", .info)
+                    let afterMB = self.footprintMB()
+                    self.log("清零检查点：\(index)/\(targets.count)，常驻 \(afterMB) MB（交还 \(max(0, beforeMB - afterMB))）", .info)
                     if self.footprintMB() >= 2200 {
                         paused = true
                         self.persistPendingScan()
@@ -2728,8 +2730,10 @@ final class AppState: ObservableObject {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
                     if processed % 200 == 0 {
+                        let beforeMB = self.footprintMB()
                         _ = malloc_zone_pressure_relief(nil, 0)
-                        self.log("还原检查点：\(processed)/\(records.count)，常驻 \(self.residentMB()) MB", .info)
+                        let afterMB = self.footprintMB()
+                        self.log("还原检查点：\(processed)/\(records.count)，常驻 \(afterMB) MB（交还 \(max(0, beforeMB - afterMB))）", .info)
                         if self.footprintMB() >= 2200 {
                             paused = true
                             self.log("内存接近单进程上限：先停下，重新打开 App 后再点还原（游标已保存）", .warning)
