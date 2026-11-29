@@ -290,11 +290,14 @@ enum WriteBudget {
         UserDefaults.standard.set(used + Int(bytes), forKey: "ls.writeBudgetBytes")
     }
 
-    /// 用户点过「继续（本次不再拦写入）」后，当天不再拦。
+    /// 用户点一次「继续」只追加 512 MB 额度，不再整天关掉账本。
     static func overrideToday() {
         lock.lock()
         defer { lock.unlock() }
         rollIfNeeded()
+        let used = UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes")
+        UserDefaults.standard.set(used + 512 * 1024 * 1024,
+                                  forKey: "ls.writeBudgetOverrideBytes")
         UserDefaults.standard.set(UserDefaults.standard.string(forKey: "ls.writeBudgetDay"),
                                   forKey: "ls.writeBudgetOverrideDay")
     }
@@ -304,8 +307,11 @@ enum WriteBudget {
         defer { lock.unlock() }
         rollIfNeeded()
         let day = UserDefaults.standard.string(forKey: "ls.writeBudgetDay")
-        if UserDefaults.standard.string(forKey: "ls.writeBudgetOverrideDay") == day { return false }
-        return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= dailyLimit
+        let used = UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes")
+        if UserDefaults.standard.string(forKey: "ls.writeBudgetOverrideDay") == day {
+            return used >= UserDefaults.standard.integer(forKey: "ls.writeBudgetOverrideBytes")
+        }
+        return used >= dailyLimit
     }
 }
 

@@ -772,6 +772,11 @@ struct ContentView: View {
                 Text("只清除并冻结，不保留备份，清掉后无法还原")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.secondaryText)
+                if state.fastMode {
+                    Text("极速模式不产生备份：全部还原与备份记录不可用")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.orange)
+                }
             }
         }
         .tint(.orange)

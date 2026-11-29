@@ -2465,6 +2465,10 @@ final class AppState: ObservableObject {
                                                     source: targetFile.group)
                             fast.sourceVersion = try self.channel.fileVersion(targetFile.path)
                             if let v = fast.sourceVersion {
+                                // 已冻结的文件先解冻，否则 clearAndFreeze 打不开写入。
+                                if wasImmutable {
+                                    try self.channel.setImmutable(targetFile.path, false)
+                                }
                                 try self.channel.clearAndFreeze(targetFile.path, matching: v)
                             }
                             record = fast
