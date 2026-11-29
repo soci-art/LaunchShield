@@ -256,7 +256,6 @@ final class AppState: ObservableObject {
     func addToWhitelist(_ container: ContainerInfo) {
         addWhitelistBundleID(container.bundleID, displayName: container.name)
     }
-    @discardableResult
 
     /// 已识别的主应用里的游戏（不算共享组、系统应用和自己）。
     /// 游戏一直是「勾选处理除外」的口径，跳过游戏就是整批加白名单。
