@@ -1894,8 +1894,12 @@ int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *
     if (fclonefileat(in, parent, temp.fileSystemRepresentation, 0) != 0) {
         int err = errno;
         close(in); close(parent);
-        if (err == EXDEV || err == ENOTSUP || err == EOPNOTSUPP || err == EINVAL || err == ENOSYS)
-            return 0; // not supported here; the caller streams instead
+        if (err == EXDEV || err == ENOTSUP || err == EOPNOTSUPP || err == EINVAL || err == ENOSYS) {
+            // 这行是「clone 没生效、改走流式拷贝」的唯一证据：构建 11 的
+            // 磁盘写入偏高，需要看它是每文件都出现还是个别路径。
+            wq_log(@"clone: unsupported (%@) for %@; streaming", wq_errno(err), path);
+            return 0;
+        }
         wq_log(@"clone: fclonefileat failed for %@: %@", path, wq_errno(err));
         return -1;
     }
