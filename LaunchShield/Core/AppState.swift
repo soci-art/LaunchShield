@@ -251,6 +251,68 @@ final class AppState: ObservableObject {
     func addToWhitelist(_ container: ContainerInfo) {
         addWhitelistBundleID(container.bundleID, displayName: container.name)
     }
+
+    /// 已识别的主应用里的游戏（不算共享组、系统应用和自己）。
+    /// 游戏一直是「勾选处理除外」的口径，跳过游戏就是整批加白名单。
+    var recognizedGameApps: [ContainerInfo] {
+        containers.filter {
+            !$0.isGroup && $0.bundleID != Self.ownBundleID &&
+            !Self.isSystemApp($0) && Self.isMainApp($0) && $0.isGame
+        }
+    }
+
+    /// 还没在白名单里的游戏。
+    var skippableGameApps: [ContainerInfo] {
+        recognizedGameApps.filter { !isWhitelisted($0.bundleID) }
+    }
+
+    /// 已识别的游戏是不是全部已跳过（按钮在「跳过」和「取消跳过」之间切换）。
+    var allGamesSkipped: Bool {
+        let games = recognizedGameApps
+        return !games.isEmpty && games.allSatisfy { isWhitelisted($0.bundleID) }
+    }
+
+    /// 一键把全部游戏加进排除白名单：不扫描、不清零、不守护。
+    /// 返回这次新加的数量。
+    @discardableResult
+    func skipAllGames() -> Int {
+        let games = skippableGameApps
+        guard !games.isEmpty else { return 0 }
+        for game in games {
+            appWhitelist[game.bundleID.lowercased()] = game.name
+        }
+        UserDefaults.standard.set(appWhitelist, forKey: "ls.appWhitelist")
+        let keys = Set(games.map { $0.bundleID.lowercased() })
+        checkedIDs = Set(checkedIDs.filter { !keys.contains($0.lowercased()) })
+        scanTargets.removeAll { keys.contains($0.bundleID.lowercased()) }
+        launchHackFindings.removeAll { game in
+            guard let id = game.bundleID?.lowercased() else { return false }
+            return keys.contains(id)
+        }
+        persistLaunchHackFindings()
+        launchHackMarks.removeAll { mark in
+            guard let id = mark.bundleID?.lowercased() else { return false }
+            return keys.contains(id)
+        }
+        persistLaunchHackMarks()
+        candidates.removeAll { keys.contains($0.bundleID.lowercased()) }
+        selectedCandidatePaths = Set(selectedCandidatePaths.filter { path in
+            candidates.contains { $0.id == path }
+        })
+        lastRecognition.removeAll { keys.contains($0.bundleID.lowercased()) }
+        log("已一键跳过 \(games.count) 个游戏（加入排除白名单）", .notice)
+        return games.count
+    }
+
+    /// 取消「跳过全部游戏」：只把游戏从白名单里拿掉，别的白名单应用不动。
+    func unskipAllGames() {
+        let keys = Set(recognizedGameApps.map { $0.bundleID.lowercased() })
+        let removed = keys.filter { appWhitelist[$0] != nil }
+        guard !removed.isEmpty else { return }
+        for key in removed { appWhitelist.removeValue(forKey: key) }
+        UserDefaults.standard.set(appWhitelist, forKey: "ls.appWhitelist")
+        log("已取消跳过 \(removed.count) 个游戏，恢复按普通应用处理", .notice)
+    }
     @discardableResult
     func addWhitelistBundleID(_ rawID: String, displayName: String? = nil) -> Bool {
         let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)

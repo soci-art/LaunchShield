@@ -1365,8 +1365,31 @@ private struct AppWhitelistView: View {
                             Text("开关打开的应用会被完全跳过，不扫也不冻")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.secondaryText)
+                            Text(state.recognizedGameApps.isEmpty
+                                 ? "暂未识别到游戏"
+                                 : "已识别到 \(state.recognizedGameApps.count) 个游戏")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.secondaryText.opacity(0.85))
                         }
                         Spacer(minLength: 0)
+                        Button {
+                            if state.allGamesSkipped {
+                                state.unskipAllGames()
+                            } else {
+                                let added = state.skipAllGames()
+                                if added == 0 { state.alertText = "已识别到的游戏都已经跳过了。" }
+                            }
+                        } label: {
+                            Text(state.allGamesSkipped ? "取消跳过游戏" : "一键跳过游戏")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.accentCyan)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.accentWash.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.recognizedGameApps.isEmpty)
+                        .opacity(state.recognizedGameApps.isEmpty ? 0.45 : 1)
                     }
                 }
                 .padding(12)
