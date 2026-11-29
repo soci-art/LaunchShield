@@ -106,6 +106,9 @@ BOOL wq_write_if_unchanged(NSString *path, NSData *data, NSDictionary<NSString *
 // 清零专用截断：不做原生写前快照、不逐文件 fsync（调用方已备份）。
 BOOL wq_truncate_if_unchanged_without_backup(NSString *path, NSDictionary<NSString *, NSNumber *> *_Nullable expected,
                                              NSString *_Nullable *_Nullable errorText);
+// 极速模式：校验 + 截断 + 冻结一次完成。
+BOOL wq_clear_and_freeze_if_unchanged(NSString *path, NSDictionary<NSString *, NSNumber *> *_Nullable expected,
+                                      NSString *_Nullable *_Nullable errorText);
 // Verifies saved bytes against the intended contents while the descriptor stays
 // locked, returning that descriptor's version (never a later pathname sample).
 // The returned snapshot still detects later external changes on the next save.

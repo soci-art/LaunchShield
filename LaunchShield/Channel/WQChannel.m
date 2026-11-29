@@ -1041,6 +1041,14 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
     return [WQOp ok:@(0)];
 }
 
+- (WQOp *)clearAndFreezeFile:(NSString *)path expectingVersion:(NSDictionary<NSString *,NSNumber *> *)version
+{
+    NSString *error = nil;
+    if (!version || !wq_clear_and_freeze_if_unchanged(path, version, &error))
+        return [WQOp fail:[self messageFor:error fallback:@"目标文件身份或内容已变化，已取消去除"]];
+    return [WQOp ok:@(0)];
+}
+
 
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source
 {

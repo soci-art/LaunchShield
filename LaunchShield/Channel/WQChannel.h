@@ -118,6 +118,8 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 - (WQOp *)truncateFile:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
 /// 清零专用：调用方已有备份，跳过原生的写前快照与逐文件 fsync。
 - (WQOp *)truncateFileWithoutBackup:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
+/// 极速模式：校验 + 截断 + 冻结一次完成。
+- (WQOp *)clearAndFreezeFile:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
 /// Streams a local file over the target (restore of an existing file).
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source;
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;

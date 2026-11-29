@@ -2462,6 +2462,9 @@ final class AppState: ObservableObject {
                                                     md5: "", createdAt: Date(),
                                                     source: targetFile.group)
                             fast.sourceVersion = try self.channel.fileVersion(targetFile.path)
+                            if let v = fast.sourceVersion {
+                                try self.channel.clearAndFreeze(targetFile.path, matching: v)
+                            }
                             record = fast
                         } else {
                             record = try autoreleasepool {
@@ -2505,7 +2508,9 @@ final class AppState: ObservableObject {
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
                         stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
-                        try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
+                        if !self.fastMode {
+                            try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
+                        }
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
                         memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {
