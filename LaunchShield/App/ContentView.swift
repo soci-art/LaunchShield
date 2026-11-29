@@ -203,6 +203,14 @@ struct ContentView: View {
                               state.refreezeRelapsed()
                           }],
                           onCancel: { showRefreezeConfirm = false })
+            } else if state.offerBudgetOverride {
+                AppDialog(icon: "exclamationmark.triangle",
+                          title: "今天的写入额度用完了",
+                          message: "继续会超出系统给单个 App 的单日写入额度，极端情况下可能被系统终止；已清掉的文件和待清除清单都会保留，重开后可继续。",
+                          actions: [AppDialogAction(title: "继续", style: .destructive) {
+                              state.continueAfterBudgetOverride()
+                          }],
+                          cancelTitle: nil)
             } else if showClearConfirm {
                 AppDialog(icon: "shield",
                           title: "确定要去除这些素材吗？",
@@ -686,16 +694,9 @@ struct ContentView: View {
                 }
             }
             Divider().overlay(Color.primaryText.opacity(0.07))
-            // 勾选拆成左右两个框（Grace 2026-11-29 定，渲染图先行）：
-            // 左边一键勾选（全勾上后再点变取消），右边手动勾选
-            // （打开应用列表自己勾）。原来是一条整宽的批量选择按钮。
-            HStack(spacing: 10) {
-                smallButton(state.allUserAppsChecked ? "取消一键勾选" : "一键勾选", symbol: "checklist") {
-                    if requireSign() { state.toggleCheckAllUserApps() }
-                }
-                smallButton("手动勾选", symbol: "list.bullet") {
-                    if requireSign() { showCheckPicker = true }
-                }
+            // 只保留手动勾选：打开应用列表逐个勾上；勾选状态跨启动保留。
+            smallButton("手动勾选", symbol: "list.bullet") {
+                if requireSign() { showCheckPicker = true }
             }
             Button {
                 if state.checkedIDs.count >= 2 {

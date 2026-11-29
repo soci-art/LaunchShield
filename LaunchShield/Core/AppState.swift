@@ -350,7 +350,12 @@ final class AppState: ObservableObject {
         log("已从排除白名单移除：\(bundleID)，该应用恢复正常处理", .notice)
     }
     /// 一键勾选选中的应用（批量扫描/清零的目标集）；为空时按单个目标走。
-    @Published var checkedIDs: Set<String> = []
+    @Published var checkedIDs: Set<String> = [] {
+        didSet {
+            // 勾选状态跨启动保留：重开 App 后仍然是上次勾选的那些应用。
+            UserDefaults.standard.set(Array(checkedIDs), forKey: "ls.checkedIDs")
+        }
+    }
     /// 最近一次扫描的识别数据（供上传攒指纹库用）。
     @Published var lastRecognition: [AppRecognition] = []
     /// 最近一次扫描跳过的已冻结 0 字节文件数（去重：不重复清零、不重复备份）。
@@ -396,6 +401,8 @@ final class AppState: ObservableObject {
 
     /// 恢复出来的待清除数量；>0 时主页显示「继续上次去除」。
     @Published var restoredPendingCount = 0
+    /// 写入额度用完时，弹窗给用户一个显式放行入口。
+    @Published var offerBudgetOverride = false
 
     /// 把当前待清除清单落盘：扫描完成、内存闸门暂停、进后台时都存一份，
     /// 重开 App 直接接着清，不用重新扫描。
@@ -571,6 +578,7 @@ final class AppState: ObservableObject {
             }
         }
         loadPendingScan()
+        checkedIDs = Set(UserDefaults.standard.stringArray(forKey: "ls.checkedIDs") ?? [])
     }
 
     /// 用户在全盘扫描确认卡上点了开始/先不：把答复递给底层等着的那条线。
@@ -1585,7 +1593,10 @@ final class AppState: ObservableObject {
     /// 几千个文件的设备和大容量设备用同一条规则，不会在 4 GB 机型上冲过头。
     var memoryGuardMB: Int {
         let physicalMB = Int(ProcessInfo.processInfo.physicalMemory / 1024 / 1024)
-        return min(2200, max(900, Int(Double(physicalMB) * 0.35)))
+        // 20:18 的 vm-pageshortage 里 LaunchShield 已到 3.9 GB，闸门 2.2 GB
+        // 没拦住：冻结/收尾阶段会在两次检查点之间突然抬升。压低到 25%、
+        // 上限 1.6 GB，给系统和其他 App 留出余量。
+        return min(1600, max(800, Int(Double(physicalMB) * 0.25)))
     }
 
     /// 只要数字，用于内存闸门。
@@ -1658,7 +1669,7 @@ final class AppState: ObservableObject {
         log("目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
     }
 
-    // MARK: - 一键勾选
+    // MARK: - 勾选范围
 
     var checkedContainers: [ContainerInfo] {
         containers.filter { checkedIDs.contains($0.bundleID) && !isWhitelisted($0.bundleID) }
@@ -1954,11 +1965,6 @@ final class AppState: ObservableObject {
         "com.apple.facetime", "com.apple.home",
     ]
 
-    var allUserAppsChecked: Bool {
-        let userApps = containers.filter { !Self.isSystemApp($0) && Self.isMainApp($0) && !$0.isGame && !isWhitelisted($0.bundleID) }
-        return !userApps.isEmpty && userApps.allSatisfy { checkedIDs.contains($0.bundleID) }
-    }
-
     /// 一键勾选：把用户安装的应用全勾上（游戏除外，系统应用不算）；
     /// 已经全勾上时再点一次就是全部取消。
     /// 手动勾选：在应用列表里逐个勾上/取消（可勾多个）。
@@ -1977,38 +1983,6 @@ final class AppState: ObservableObject {
         scanTargets = []
     }
 
-    func toggleCheckAllUserApps() {
-        guard requireChannel() else { return }
-        if containers.isEmpty {
-            alertText = "应用列表还没读到，稍等一下再点。"
-            refreshContainers()
-            return
-        }
-        if allUserAppsChecked {
-            checkedIDs = []
-            beforeSnapshots = [:]
-            afterSnapshots = [:]
-            candidates = []
-            selectedCandidatePaths = []
-            log("一键勾选已取消，回到单个目标", .notice)
-            alertText = "已取消一键勾选，现在按单个目标应用处理。"
-            return
-        }
-        let userApps = containers.filter { !Self.isSystemApp($0) && Self.isMainApp($0) && !$0.isGame && !isWhitelisted($0.bundleID) }
-        let games = containers.filter { !Self.isSystemApp($0) && Self.isMainApp($0) && $0.isGame }
-        guard !userApps.isEmpty else {
-            alertText = "当前没有可勾选的应用（可能都已加入排除白名单）。"
-            return
-        }
-        checkedIDs = Set(userApps.map { $0.bundleID })
-        beforeSnapshots = [:]
-        afterSnapshots = [:]
-        candidates = []
-        selectedCandidatePaths = []
-        scanTargets = []
-        log("一键勾选：勾上 \(userApps.count) 个应用，跳过游戏 \(games.count) 个", .notice)
-        alertText = "已勾选 \(userApps.count) 个应用（游戏除外）。点「扫描」会一起扫，点「开始去除广告」会一起清。"
-    }
 
     // MARK: - Scan and batch clear
 
@@ -2024,7 +1998,7 @@ final class AppState: ObservableObject {
                 return
             }
         } else if !targetChosen {
-            alertText = "先选一个应用，或者点「一键勾选」，再扫描。"
+            alertText = "先选一个应用，或用「手动勾选」选应用，再扫描。"
             return
         } else if isWhitelisted(target.bundleID) {
             alertText = "当前目标应用已加入排除白名单，LaunchShield 不会对它执行任何操作。"
@@ -2270,6 +2244,13 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 用户显式放行当天写入额度，并立刻接着清剩下的。
+    func continueAfterBudgetOverride() {
+        offerBudgetOverride = false
+        WriteBudget.overrideToday()
+        clearAllAfterScan()
+    }
+
     func clearAllAfterScan() {
         // 第 68 条：全部清零只对已扫描到的素材执行。没有扫描
         // 结果时不再自动先扫一遍（主页按钮已改为弹提醒让用户
@@ -2300,7 +2281,9 @@ final class AppState: ObservableObject {
     /// 摊开；已经冻着的只是复数、不调冻结、不占额度。
     private func freezePaceTick(_ counter: inout Int) {
         counter += 1
-        if counter % 10 == 0 {
+        // 60 ms 的停顿是为了避开 iOS 27 beta 的界面重影；实测每 10 个
+        // 停顿过于保守，改成每 25 个，万级文件能省约 1 分钟，重影仍被摊开。
+        if counter % 25 == 0 {
             Thread.sleep(forTimeInterval: 0.06)
         }
     }
@@ -2340,6 +2323,11 @@ final class AppState: ObservableObject {
             var newRecipes: [Recipe] = []
             var paused = false
             var lastMemorySampleMB = 0
+            var deferredFreeze: [String] = []
+            if let carried = UserDefaults.standard.stringArray(forKey: "ls.deferredFreeze"), !carried.isEmpty {
+                deferredFreeze = carried
+                UserDefaults.standard.removeObject(forKey: "ls.deferredFreeze")
+            }
             // 同一个文件在这次清零里要被问三次「它落在哪个容器」（备份、
             // 冻文件夹、建文件夹守护），每次都重算一遍容器比对没有意义。
             // 按路径记一次，后面直接查。
@@ -2359,7 +2347,7 @@ final class AppState: ObservableObject {
             for (index, targetFile) in targets.enumerated() {
                 if self.longOperationExpired { paused = true; break }
                 // 每 100 个放掉一批容器租约，长批量不会拖着租约被系统杀。
-                if index > 0, index % 50 == 0 {
+                if index > 0, index % 20 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
                     if WriteBudget.exhausted {
@@ -2369,7 +2357,7 @@ final class AppState: ObservableObject {
                     }
                 }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
-                if index > 0, index % 50 == 0 {
+                if index > 0, index % 20 == 0 {
                     // 长批量里 malloc 释放的页不会自动还给系统，footprint 会随
                     // 文件数线性涨；每 50 个把闲置页交还，内存只跟活跃对象有关，
                     // 上万个文件也不会撞单进程上限。
@@ -2378,7 +2366,7 @@ final class AppState: ObservableObject {
                     let afterMB = self.footprintMB()
                     let delta = max(0, afterMB - lastMemorySampleMB)
                     lastMemorySampleMB = afterMB
-                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/50，交还 \(max(0, beforeMB - afterMB)) MB", .info)
+                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/20，交还 \(max(0, beforeMB - afterMB)) MB", .info)
                     if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
@@ -2402,6 +2390,10 @@ final class AppState: ObservableObject {
                 // 出错时把阶段带进日志：同一个「清不动」可能是备份、登记、
                 // 解冻、写前复查或截断任何一步，不标出来只能猜。
                 var stage = "检查"
+                let memSample = index % 20 == 0
+                let memIterationStart = memSample ? self.footprintMB() : 0
+                var memAfterTruncate = 0
+                var memAfterClearLog = 0
                 do {
                     let current = try self.channel.inspectItem(at: targetFile.path)
                     guard let current, !current.isDirectory, !current.isSymlink else {
@@ -2420,8 +2412,7 @@ final class AppState: ObservableObject {
                         // 备份和配方都记准这个根，之后定位才不会找错地方。
                         let located = location(of: targetFile, ownerID: ownerID)
                         stage = "备份"
-                        let memSample = index % 50 == 0
-                        let memBeforeBackup = memSample ? self.footprintMB() : 0
+                        let memBeforeBackup = memIterationStart
                         let backupStarted = Date().timeIntervalSince1970
                         // 单个文件的工作包在自己的 autorelease pool 里：
                         // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
@@ -2466,12 +2457,13 @@ final class AppState: ObservableObject {
                         let truncateStarted = Date().timeIntervalSince1970
                         try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
+                        memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {
-                            let memAfterTruncate = self.footprintMB()
                             self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
                         }
                         done += 1
                         self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
+                        memAfterClearLog = memSample ? self.footprintMB() : 0
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
                         // 才登记，优量汇、穿山甲这些清完不进名单、守护巡不到。
                         // 共享组里的文件把组标识一并记进配方，巡逻时按组容器
@@ -2491,7 +2483,9 @@ final class AppState: ObservableObject {
                         }
                     }
                     // 已经是 0 字节且原本未冻结的文件不做额外冻结，避免制造没有守护记录的锁。
-                    if size > 0 || wasImmutable {
+                    if self.footprintMB() >= self.memoryGuardMB {
+                        deferredFreeze.append(targetFile.path)
+                    } else if size > 0 || wasImmutable {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
                     if self.channel.isImmutable(targetFile.path) {
@@ -2503,6 +2497,10 @@ final class AppState: ObservableObject {
                             guard self.channel.isImmutable(targetFile.path) else { throw ChannelFailure("冻结状态未能确认") }
                             frozenCount += 1
                             self.log("已冻结：\(targetFile.relativePath)", .success)
+                            if memSample {
+                                let memAfterFreeze = self.footprintMB()
+                                self.log("阶段样本2：清零日志 +\(max(0, memAfterClearLog - memAfterTruncate)) MB，冻结 +\(max(0, memAfterFreeze - memAfterClearLog)) MB，整轮 +\(max(0, memAfterFreeze - memIterationStart)) MB", .info)
+                            }
                         } catch {
                             var finalError = error
                             if wasImmutable {
@@ -2618,6 +2616,27 @@ final class AppState: ObservableObject {
                     self.log("文件已清零，但守护配方未能保存到本机；重启后可能无法自动复查", .warning)
                 }
 
+                if !deferredFreeze.isEmpty {
+                    var stillDeferred: [String] = []
+                    for path in deferredFreeze {
+                        if self.footprintMB() >= self.memoryGuardMB {
+                            stillDeferred.append(path)
+                            continue
+                        }
+                        do {
+                            try self.channel.setImmutable(path, true)
+                            if !self.channel.isImmutable(path) { throw ChannelFailure("冻结状态未能确认") }
+                        } catch {
+                            stillDeferred.append(path)
+                        }
+                    }
+                    if stillDeferred.isEmpty {
+                        self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
+                    } else {
+                        UserDefaults.standard.set(stillDeferred, forKey: "ls.deferredFreeze")
+                        self.log("还有 \(stillDeferred.count) 个文件没冻上，下次清零会先补冻", .warning)
+                    }
+                }
                 if paused {
                     self.log("已暂停：已清掉 \(done) 个文件，待清除清单已保留", .warning)
                 } else {
@@ -2669,7 +2688,11 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    self.presentCompletionAlert("已暂停：内存接近单进程上限、系统收回后台时间或用完了写入额度，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    if WriteBudget.exhausted {
+                        self.offerBudgetOverride = true
+                    } else {
+                        self.presentCompletionAlert("已暂停：内存接近单进程上限或系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    }
                 } else {
                     self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
                 }
@@ -2757,7 +2780,7 @@ final class AppState: ObservableObject {
                 if self.longOperationExpired { paused = true; break }
                 // 每 40 个一批：放掉容器租约。挂起时不会拖着几十个 MCM
                 // 租约被杀，重启后也能接着跑。
-                if processed > startIndex, processed % 40 == 0 {
+                if processed > startIndex, processed % 20 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
                     if processed % 200 == 0 {
@@ -3053,7 +3076,7 @@ final class AppState: ObservableObject {
         guard requireChannel() else { return }
         let scope = findAdScope
         guard !scope.isEmpty else {
-            alertText = "先选一个目标应用，或先用一键勾选。"
+            alertText = "先选一个目标应用，或用「手动勾选」选应用。"
             return
         }
         if !before && beforeSnapshots.isEmpty {
@@ -3421,7 +3444,7 @@ final class AppState: ObservableObject {
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         guard checkedIDs.isEmpty, targetChosen else {
-            alertText = "这一步只对单个应用用：先取消一键勾选，只选一个应用。"
+            alertText = "这一步只对单个应用用：先在「手动勾选」里只留一个应用。"
             return
         }
         guard let info = containers.first(where: { $0.bundleID == target.bundleID }) ?? channel.container(for: target.bundleID) else {
