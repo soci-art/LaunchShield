@@ -268,7 +268,9 @@ enum WriteBudget {
     // 系统给这台机器的写入上限约 17 GB/24h（diskwrite 报告实测），
     // 300 MB 太低：清零一停下就“写入额度用完”，继续去除也立刻停。
     // 留足余量后取 8 GB，正常清理不会撞线，仍能在极端情况前刹住。
-    static let dailyLimit = 8 * 1024 * 1024 * 1024
+    // 保守默认 1 GB：不同机型/系统实测过 1 GB、4.3 GB、17 GB 三种系统上限，
+    // 不能按某一台机器拍大数。到线只暂停、不清清单；用户可在弹窗里显式放行。
+    static let dailyLimit = 1024 * 1024 * 1024
     private static let lock = NSLock()
 
     private static func rollIfNeeded() {
@@ -288,10 +290,21 @@ enum WriteBudget {
         UserDefaults.standard.set(used + Int(bytes), forKey: "ls.writeBudgetBytes")
     }
 
+    /// 用户点过「继续（本次不再拦写入）」后，当天不再拦。
+    static func overrideToday() {
+        lock.lock()
+        defer { lock.unlock() }
+        rollIfNeeded()
+        UserDefaults.standard.set(UserDefaults.standard.string(forKey: "ls.writeBudgetDay"),
+                                  forKey: "ls.writeBudgetOverrideDay")
+    }
+
     static var exhausted: Bool {
         lock.lock()
         defer { lock.unlock() }
         rollIfNeeded()
+        let day = UserDefaults.standard.string(forKey: "ls.writeBudgetDay")
+        if UserDefaults.standard.string(forKey: "ls.writeBudgetOverrideDay") == day { return false }
         return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= dailyLimit
     }
 }

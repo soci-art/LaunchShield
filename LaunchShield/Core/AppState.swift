@@ -396,6 +396,8 @@ final class AppState: ObservableObject {
 
     /// 恢复出来的待清除数量；>0 时主页显示「继续上次去除」。
     @Published var restoredPendingCount = 0
+    /// 写入额度用完时，弹窗给用户一个显式放行入口。
+    @Published var offerBudgetOverride = false
 
     /// 把当前待清除清单落盘：扫描完成、内存闸门暂停、进后台时都存一份，
     /// 重开 App 直接接着清，不用重新扫描。
@@ -2270,6 +2272,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 用户显式放行当天写入额度，并立刻接着清剩下的。
+    func continueAfterBudgetOverride() {
+        offerBudgetOverride = false
+        WriteBudget.overrideToday()
+        clearAllAfterScan()
+    }
+
+    func dismissBudgetOverride() {
+        offerBudgetOverride = false
+    }
+
     func clearAllAfterScan() {
         // 第 68 条：全部清零只对已扫描到的素材执行。没有扫描
         // 结果时不再自动先扫一遍（主页按钮已改为弹提醒让用户
@@ -2675,7 +2688,11 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    self.presentCompletionAlert("已暂停：内存接近单进程上限、系统收回后台时间或用完了写入额度，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    if WriteBudget.exhausted {
+                        self.offerBudgetOverride = true
+                    } else {
+                        self.presentCompletionAlert("已暂停：内存接近单进程上限或系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    }
                 } else {
                     self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
                 }
