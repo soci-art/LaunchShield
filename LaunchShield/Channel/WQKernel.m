@@ -235,10 +235,6 @@ BOOL wq_kernel_start(void)
     // checkpoint; they resume when the stage finishes, succeeds or fails.
     wq_scan_set_paused(YES);
 
-    // The previous attempt may have panicked the device; its report is the only
-    // record of why, so log it before doing anything that might panic again.
-    wq_kernel_log_recent_panics();
-
     // Stage 1: kernel read/write. FAILURE() inside the exploit phase returns
     // an error code instead of terminating the process.
     wq_log(@"kernel: stage 1/2, kernel read/write (kexploit_opa334); this takes 1-3 min on iOS 17/18 - keep the app in the foreground");
@@ -261,9 +257,9 @@ BOOL wq_kernel_start(void)
         } else {
             wq_log(@"kernel: stage 1 failed [category=other]; code=%d; inspect the preceding kexploit point log", exploit);
         }
-        // A stage-1 failure can leave the kernel in a state the next launch
-        // reports as a panic; read the reports now as well as at the next start.
-        wq_kernel_log_recent_panics();
+        // No panic report can be read here: the file is only reachable after a
+        // successful escape, and the reader returns early while the chain is
+        // inactive. The reports show up after the next successful run.
         return NO;
     }
     wq_log(@"kernel: kernel read/write is up");

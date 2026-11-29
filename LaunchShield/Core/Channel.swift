@@ -88,7 +88,9 @@ final class Channel {
         rootCacheLock.lock()
         let cached = rootCache[key]
         rootCacheLock.unlock()
-        if let cached, now - cached.at < 300 { return cached.path }
+        // 命中的路径记 5 分钟没问题；没命中的（容器还没起来/新装的应用）
+        // 只记 30 秒，免得「找不到容器」一挂就是 5 分钟。
+        if let cached, now - cached.at < (cached.path == nil ? 30 : 300) { return cached.path }
 
         let value: String?
         if let groupID {

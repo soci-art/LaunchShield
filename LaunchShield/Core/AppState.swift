@@ -1561,14 +1561,17 @@ final class AppState: ObservableObject {
         }
         log("诊断[容器] 开始刷新：route=\(channel.routeName)，detail=\(channel.routeDetail)")
         work.async {
-            let all = self.channel.containers()
+            // force：连底层的容器列表缓存和「标识→根路径」缓存一起失效。
+            // 否则刷新出来的新列表和旧的根路径缓存会对不上，配方复查会在
+            // 最多 5 分钟里一直报「找不到容器」。
+            let all = self.channel.containers(force: true)
             // 把自己从容器列表里拿掉：选择应用、一键勾选、扫描、找广告、
             // 文件工具、守护补扫的范围全从这份列表来，一处排除处处生效。
             let list = all.filter { $0.bundleID != AppState.ownBundleID }
             if list.count != all.count {
                 self.log("已把 LaunchShield 自己排除在处理范围外（不扫自己的容器）", .info)
             }
-            let groups = self.channel.groupContainers()
+            let groups = self.channel.groupContainers(force: false)
             DispatchQueue.main.async {
                 self.containers = list
                 self.applyStoreGenres()
@@ -2335,18 +2338,6 @@ final class AppState: ObservableObject {
         performClear()
     }
 
-    /// LaunchHack 页内的「去除选中的广告」（Grace 2026-11-26）：只去除
-    /// 用户在素材墙里标记好的那批，不用回主页再走一遍；主页扫描到的
-    /// 待处理素材这次不动。
-    func clearLaunchHackMarked() {
-        let marked = scanTargets.filter { $0.group == Self.launchHackTargetGroup }
-        guard !marked.isEmpty else {
-            alertText = "还没有标记好的广告。先在素材墙里点开素材，认出是广告就标记它，再回来去除。"
-            return
-        }
-        performClear(onlyGroup: Self.launchHackTargetGroup)
-    }
-
     /// 第 83 条：冻结分批限速。清零收尾一口气连冻上百个文件和
     /// 文件夹时，通道操作在一秒内密集打出，界面出过重影（构建
     /// 39 真机复现：那场清零截断 0 个、失败 0 个，唯一的大动作
@@ -2467,6 +2458,11 @@ final class AppState: ObservableObject {
                     continue
                 }
                 let wasImmutable = self.channel.isImmutable(targetFile.path)
+                // 极速模式下失败分支也要用：文件可能已经被清成 0 字节却没冻住，
+                // 仍然要登记守护配方，否则广告回填后没人复查。
+                let fastOwnerID = targetFile.bundleID.isEmpty ? LocalADBlockRule.dynamicSplashBundleID : targetFile.bundleID
+                let fastOwnerName = targetFile.appName.isEmpty ? LocalADBlockRule.dynamicSplashDisplayName : targetFile.appName
+                let fastLocation = location(of: targetFile, ownerID: fastOwnerID)
                 // 出错时把阶段带进日志：同一个「清不动」可能是备份、登记、
                 // 解冻、写前复查或截断任何一步，不标出来只能猜。
                 var stage = "检查"
@@ -2639,6 +2635,24 @@ final class AppState: ObservableObject {
                        !current.isDirectory, !current.isSymlink {
                         do { try self.channel.setImmutable(targetFile.path, true) }
                         catch { self.log("恢复原冻结状态失败：\(targetFile.relativePath)：\(error.localizedDescription)", .warning) }
+                    }
+                    // 极速模式是一次调用「校验＋截断＋冻结」：截断成功、冻结失败时
+                    // 文件已经变 0 字节又没有备份，如果这里不登记配方，它就变成
+                    // 「清过但没人守」。所以只要文件已经是 0 字节，就补一条配方。
+                    if self.fastMode, fastLocation.isKnown,
+                       let now = self.channel.item(at: targetFile.path), now.size == 0 {
+                        newRecipes.append(Recipe(id: UUID(),
+                                                 bundleID: fastOwnerID,
+                                                 appName: fastOwnerName,
+                                                 relativePath: targetFile.relativePath,
+                                                 createdAt: Date(),
+                                                 frozen: false,
+                                                 placeholder: false,
+                                                 lastCheckedAt: Date(),
+                                                 lastState: RecipeState.normal.rawValue,
+                                                 groupID: fastLocation.groupID,
+                                                 source: targetFile.group))
+                        self.log("极速模式：文件已清成 0 字节但没冻住，已登记守护配方，下一轮会再冻：\(targetFile.relativePath)", .warning)
                     }
                     // 一个文件清不动就跳过它，其余照清，最后在总结里汇总。
                     failures.append("\(targetFile.relativePath)：\(stage)：\(error.localizedDescription)")

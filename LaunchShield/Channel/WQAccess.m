@@ -1470,6 +1470,9 @@ BOOL wq_clear_and_freeze_if_unchanged(NSString *path, NSDictionary *expected, NS
         ok = NO;
         if (errorText) *errorText = wq_errno(errno);
     }
+    // 和截断那条一样做一次后置校验：路径可能在这一瞬间被换掉，
+    // 只是失败信息由调用方统一带出去。
+    if (ok && !wq_mutation_current(path, &mutation, NO, errorText)) ok = NO;
     close(mutation.fd);
     mutation.fd = -1;
     wq_mutation_close(&mutation);
