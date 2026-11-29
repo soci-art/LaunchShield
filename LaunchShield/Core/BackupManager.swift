@@ -190,6 +190,10 @@ struct BackupManager {
         do {
             if wasImmutable {
                 try channel.setImmutable(target, false)
+                // chflags 解冻会改 ctime，之前抓的版本号随之失效；不重取的话
+                // clone 会以「目标已变化」拒绝，构建 8 里 658 个还原就是这么
+                // 失败的。解冻后重抓一次，再用 MD5 复核内容没变。
+                existingVersion = try channel.fileVersion(target)
             }
             // 内容没变过才克隆；clone 不产生数据写入，写入配额几乎不动。
             if let previousMD5 {
