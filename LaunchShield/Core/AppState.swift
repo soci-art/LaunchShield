@@ -2654,7 +2654,7 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    self.presentCompletionAlert("已暂停：内存接近单进程上限、系统收回后台时间或用完了写入额度，已经清掉 \(done) 个文件。重新打开 App 后再点「开始去除广告」，剩下的会继续清（已清掉的不会重复）。")
+                    self.presentCompletionAlert("已暂停：内存接近单进程上限、系统收回后台时间或用完了写入额度，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
                 } else {
                     self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
                 }
