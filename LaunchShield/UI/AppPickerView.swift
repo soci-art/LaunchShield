@@ -3,7 +3,10 @@ import SwiftUI
 struct AppPickerView: View {
     /// target＝选单个目标应用（点一行就定、关页）；
     /// check＝手动勾选（点一行勾上/取消，可勾多个，点「完成」才关页）。
-    enum Mode { case target, check }
+    /// target＝选单个目标应用（点一行就定、关页）；
+    /// check＝手动勾选（点一行勾上/取消，可勾多个，点「完成」才关页）；
+    /// launchHack＝给 LaunchHack 页选它自己的目标应用。
+    enum Mode { case target, check, launchHack }
     var mode: Mode = .target
 
     @EnvironmentObject private var state: AppState
@@ -66,6 +69,9 @@ struct AppPickerView: View {
                             Button {
                                 if mode == .check {
                                     state.toggleChecked(container.bundleID)
+                                } else if mode == .launchHack {
+                                    state.selectLaunchHackTarget(container)
+                                    dismiss()
                                 } else {
                                     state.select(container)
                                     dismiss()
@@ -157,7 +163,8 @@ struct AppPickerView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(Color.primaryText.opacity(0.07), in: Capsule())
-            } else if mode == .target, state.targetChosen, container.bundleID == state.target.bundleID {
+            } else if (mode == .target && state.targetChosen && container.bundleID == state.target.bundleID)
+                        || (mode == .launchHack && state.launchHackTargetChosen && container.bundleID == state.launchHackTarget.bundleID) {
                 // 重设计定稿：当前应用用青色对勾圆，不再用文字标。
                 ZStack {
                     Circle().fill(Color.accentCyan)

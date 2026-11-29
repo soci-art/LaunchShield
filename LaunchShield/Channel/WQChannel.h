@@ -75,6 +75,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, copy) NSString *groupText;
 
 /// Forgets the cached route so the next query re-reads the signed profile.
+/// Drops the cached app and group container lists (the 30 s TTL is skipped).
+- (void)invalidateContainers;
+
 - (void)resetRoute;
 
 /// iOS 17.0-18.7.1 runs the kernel chain instead of a container

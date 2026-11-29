@@ -18,7 +18,6 @@ struct ContentView: View {
     @State private var showRefreezeConfirm = false
     @State private var showNeedScanAlert = false
     @State private var showClearScanConfirm = false
-    @State private var showSingleAppEntryAlert = false
     @State private var showClearCacheConfirm = false
     @State private var showRestoreConfirm = false
     @State private var showMismatchAlert = false
@@ -195,12 +194,6 @@ struct ContentView: View {
                           title: "这个版本不支持你的系统",
                           message: "你装的是正式版，它只支持 iOS 26/27。你的系统是 iOS 17/18，要用内核专用版：到下面「应用更新」里打开「内核专用更新」，再点「检测更新」，就能下载内核专用版。其他功能暂时用不了。",
                           actions: [AppDialogAction(title: "知道了") { showMismatchAlert = false }],
-                          cancelTitle: nil)
-            } else if showSingleAppEntryAlert {
-                AppDialog(icon: "info.circle",
-                          title: "请选择单个应用",
-                          message: "LaunchHack 只对单个应用检测。主页现在选了多个应用，先改成只选一个再来。",
-                          actions: [AppDialogAction(title: "好") { showSingleAppEntryAlert = false }],
                           cancelTitle: nil)
             } else if showNeedScanAlert {
                 AppDialog(icon: "magnifyingglass",
@@ -816,16 +809,29 @@ struct ContentView: View {
                 }
                 Spacer(minLength: 0)
             }
-            Button {
-                if state.checkedIDs.count >= 2 {
-                    showSingleAppEntryAlert = true
-                } else if requireSign() {
-                    if !state.targetChosen || state.targetPath == nil || state.isWhitelisted(state.target.bundleID) {
-                        state.alertText = "请先选择一个可访问、未加入白名单的 App。"
-                    } else {
-                        showLaunchHack = true
+            // 一键取消全部勾选：有勾选时才出现，在「手动勾选」下面，
+            // 点一下全部取消，不用进列表逐个点。
+            if !state.checkedIDs.isEmpty {
+                Button {
+                    state.clearChecked()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("取消所勾选的应用")
+                            .font(.system(size: 16, weight: .semibold))
                     }
+                    .foregroundStyle(Color.accentCoral)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(Color.accentCoral.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(.plain)
+            }
+            // LaunchHack 在自己的页里选目标应用，所以这里不再要求主页先选一个。
+            Button {
+                if requireSign() { showLaunchHack = true }
             } label: {
                 HStack(spacing: 12) {
                     Spacer()

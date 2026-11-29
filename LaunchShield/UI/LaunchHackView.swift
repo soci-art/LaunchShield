@@ -551,7 +551,7 @@ private final class LaunchHackModel: ObservableObject {
     @Published var gallery: [LaunchHackGalleryItem] = []
     @Published var confirmedGalleryIDs: Set<String> = []
     @Published var gallerySmallSkipped = 0
-    @Published var status = "点「开始扫描」，把主页所选应用里的大图和动态素材列出来，认出哪个是广告就标记哪个。"
+    @Published var status = "点「开始扫描」，把所选应用里的大图和动态素材列出来，认出哪个是广告就标记哪个。"
     /// 本轮扫描所属的目标应用；图片墙落盘与恢复按它对号。
     private var sessionTargetID = ""
     var onLog: ((String, LogLevel) -> Void)?
@@ -566,7 +566,7 @@ private final class LaunchHackModel: ObservableObject {
     /// 文案回初始、进度清掉、墙先清空，再按新目标恢复它自己
     /// 的图片墙（第 36 条落盘按应用对号）。
     func handleTargetChange(state: AppState) {
-        let newID = state.targetChosen ? state.target.bundleID : ""
+        let newID = state.launchHackTargetChosen ? state.launchHackTarget.bundleID : ""
         // 目标没变、且图片墙落盘还在（没被「清除扫描」清掉）就不动；
         // 落盘被清了说明用户真清过，内存里的墙也要跟着重置。
         let sessionFileExists = FileManager.default.fileExists(atPath: gallerySessionURL.path)
@@ -579,7 +579,7 @@ private final class LaunchHackModel: ObservableObject {
         checkedMedia = 0
         totalContainers = 0
         isRunning = false
-        status = "点「开始扫描」，把主页所选应用里的大图和动态素材列出来，认出哪个是广告就标记哪个。"
+        status = "点「开始扫描」，把所选应用里的大图和动态素材列出来，认出哪个是广告就标记哪个。"
         sessionTargetID = ""
         restoreSessionIfNeeded(state: state)
     }
@@ -613,10 +613,10 @@ private final class LaunchHackModel: ObservableObject {
     /// 落盘时没存，后台按路径逐张重新解码补回。
     func restoreSessionIfNeeded(state: AppState) {
         guard gallery.isEmpty, !isRunning else { return }
-        guard state.targetChosen, !state.target.bundleID.isEmpty else { return }
+        guard state.launchHackTargetChosen, !state.launchHackTarget.bundleID.isEmpty else { return }
         guard let data = try? Data(contentsOf: gallerySessionURL),
               let session = try? JSONDecoder().decode(LaunchHackGallerySession.self, from: data),
-              session.targetBundleID.caseInsensitiveCompare(state.target.bundleID) == .orderedSame,
+              session.targetBundleID.caseInsensitiveCompare(state.launchHackTarget.bundleID) == .orderedSame,
               !session.items.isEmpty else { return }
         sessionTargetID = session.targetBundleID
         gallery = LaunchHackGalleryItem.sortedBySizeDescending(session.items)
@@ -686,31 +686,31 @@ private final class LaunchHackModel: ObservableObject {
         }
         // 只扫主页选中的目标应用（Grace 2026-11-21 定）：它的数据容器
         // 加关联共享容器，不再全机扫。
-        guard state.targetChosen, !state.target.bundleID.isEmpty else {
-            status = "先在主页选择一个要检测的目标应用，再开始检测。"
+        guard state.launchHackTargetChosen, !state.launchHackTarget.bundleID.isEmpty else {
+            status = "先选择一个要检测的目标应用，再开始检测。"
             return
         }
-        let targetID = state.target.bundleID
+        let targetID = state.launchHackTarget.bundleID
         guard !state.isWhitelisted(targetID) else {
             status = "当前目标应用已加入排除白名单，不会检测。"
-            onLog?("LaunchHack 跳过：\(state.target.name) 在排除白名单中", .warning)
+            onLog?("LaunchHack 跳过：\(state.launchHackTarget.name) 在排除白名单中", .warning)
             return
         }
         var targets: [LaunchHackScanTarget] = []
         if let app = containers.first(where: { !$0.isGroup && $0.bundleID.caseInsensitiveCompare(targetID) == .orderedSame })
             ?? state.channel.container(for: targetID) {
-            targets.append(LaunchHackScanTarget(bundleID: targetID, appName: state.target.name,
+            targets.append(LaunchHackScanTarget(bundleID: targetID, appName: state.launchHackTarget.name,
                                                 rootPath: app.path, groupID: nil))
         }
         for group in state.associatedGroups(for: targetID) where !group.path.isEmpty {
             targets.append(LaunchHackScanTarget(bundleID: targetID,
-                appName: state.target.name + "（共享容器）", rootPath: group.path, groupID: group.bundleID))
+                appName: state.launchHackTarget.name + "（共享容器）", rootPath: group.path, groupID: group.bundleID))
         }
         var seen = Set<String>()
         targets = targets.filter { seen.insert($0.rootPath).inserted }
         guard !targets.isEmpty else {
-            status = "没有找到\(state.target.name)的容器。请确认它已安装并打开过一次。"
-            onLog?("LaunchHack 无法检测：找不到 \(state.target.name) 的容器", .warning)
+            status = "没有找到\(state.launchHackTarget.name)的容器。请确认它已安装并打开过一次。"
+            onLog?("LaunchHack 无法检测：找不到 \(state.launchHackTarget.name) 的容器", .warning)
             return
         }
 
@@ -724,8 +724,8 @@ private final class LaunchHackModel: ObservableObject {
         checkedMedia = 0
         totalContainers = targets.count
         sessionTargetID = targetID
-        status = "正在扫描 \(state.target.name) 的 \(targets.count) 个容器…"
-        onLog?("LaunchHack 开始扫描 \(state.target.name)：\(targets.count) 个容器（列图片墙＋机器数据只上传不展示）", .info)
+        status = "正在扫描 \(state.launchHackTarget.name) 的 \(targets.count) 个容器…"
+        onLog?("LaunchHack 开始扫描 \(state.launchHackTarget.name)：\(targets.count) 个容器（列图片墙＋机器数据只上传不展示）", .info)
         let channel = state.channel
         let token = LaunchHackCancelToken()
         cancelToken = token
@@ -1350,14 +1350,13 @@ struct LaunchHackView: View {
     @StateObject private var model = LaunchHackModel()
     @State private var selectedGalleryItem: LaunchHackGalleryItem?
     @State private var showUploadConfirm = false
-    @State private var showSingleAppAlert = false
-    @State private var showClearMarkedConfirm = false
+    @State private var showTargetPicker = false
 
     /// 当前目标应用名下已标记的数量（顶部只显示这个数）。
     private var markedCount: Int {
-        guard state.targetChosen else { return state.launchHackMarks.count }
+        guard state.launchHackTargetChosen else { return state.launchHackMarks.count }
         return state.launchHackMarks.filter {
-            $0.bundleID?.caseInsensitiveCompare(state.target.bundleID) == .orderedSame
+            $0.bundleID?.caseInsensitiveCompare(state.launchHackTarget.bundleID) == .orderedSame
         }.count
     }
 
@@ -1366,6 +1365,8 @@ struct LaunchHackView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
                     header
+                    // 本页自己的目标应用：跟主页的勾选互不影响。
+                    targetPanel
                     summaryPanel
                     scanPanel
                     gallerySection
@@ -1386,27 +1387,15 @@ struct LaunchHackView: View {
             model.syncFromState(state.launchHackFindings)
             model.handleTargetChange(state: state)
         }
-        .onChange(of: state.target.bundleID) { _, _ in
+        .onChange(of: state.launchHackTarget.bundleID) { _, _ in
             model.handleTargetChange(state: state)
+        }
+        .sheet(isPresented: $showTargetPicker) {
+            AppPickerView(mode: .launchHack).environmentObject(state)
         }
         // 弹窗重构（Grace 2026-11-26）：统一走居中卡片对话框。
         .overlay {
-            if showSingleAppAlert {
-                AppDialog(icon: "info.circle",
-                          title: "请选择单个应用",
-                          message: "LaunchHack 只对单个应用检测。主页现在选了多个应用，先改成只选一个再来扫描。",
-                          actions: [AppDialogAction(title: "好") { showSingleAppAlert = false }],
-                          cancelTitle: nil)
-            } else if showClearMarkedConfirm {
-                AppDialog(icon: "shield",
-                          title: "去除选中的广告？",
-                          message: "请先完全退出目标应用（上滑关闭）。标记好的 \(markedCount) 项素材会先备份，再去除并冻结；任何一步失败就停下，并告诉你停在哪个文件。",
-                          actions: [AppDialogAction(title: "开始去除", style: .destructive) {
-                              showClearMarkedConfirm = false
-                              state.clearLaunchHackMarked()
-                          }],
-                          onCancel: { showClearMarkedConfirm = false })
-            } else if showUploadConfirm {
+            if showUploadConfirm {
                 AppDialog(icon: "arrow.up.circle",
                           title: "上传本次识别数据？",
                           message: state.launchHackUploadResultUncertain
@@ -1444,7 +1433,7 @@ struct LaunchHackView: View {
                     Text("列图片和动态素材 · 手动标记").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.secondaryText)
                 }
             }
-            Text("扫描主页所选应用，把大图、视频、动图和成套的动画/网页包列出来，你认出哪个是广告就标记哪个。标记会同步到主页素材清单，在那里统一处理；机器按证据查到的数据不展示，上传时默认一并带上。")
+            Text("扫描所选应用，把大图、视频、动图和成套的动画/网页包列出来，你认出哪个是广告就标记哪个。标记会同步到主页素材清单，在那里统一处理；机器按证据查到的数据不展示，上传时默认一并带上。")
                 .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
         }
         .padding(.vertical, 3)
@@ -1486,14 +1475,83 @@ struct LaunchHackView: View {
         .padding(15).panel()
     }
 
+    /// 本页自己的目标应用栏：照主页目标卡的样子，在这里单独选应用，
+    /// 跟主页的勾选互不影响。
+    private var targetPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("目标应用", systemImage: "app.badge")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.secondaryText)
+                Spacer()
+                Button {
+                    showTargetPicker = true
+                } label: {
+                    Text("浏览应用列表")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentCyan)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.accentWash.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.primaryText.opacity(0.08))
+                        .frame(width: 52, height: 52)
+                    if state.launchHackTargetChosen,
+                       let icon = state.appIcons[state.launchHackTarget.bundleID] {
+                        Image(uiImage: icon)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 52, height: 52)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else if state.launchHackTargetChosen {
+                        Image(systemName: "app")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.primaryText.opacity(0.7))
+                    } else {
+                        Image(systemName: "cloud.fill")
+                            .font(.system(size: 25))
+                            .foregroundStyle(Color.primaryText.opacity(0.88))
+                    }
+                }
+                if state.launchHackTargetChosen {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(state.launchHackTarget.name)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Color.primaryText)
+                        Text(state.isWhitelisted(state.launchHackTarget.bundleID) ? "已加入排除白名单" : state.launchHackTarget.bundleID)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondaryText)
+                    }
+                    Spacer()
+                    StatusBadge(text: state.isWhitelisted(state.launchHackTarget.bundleID) ? "已排除"
+                                : (state.launchHackTargetPath == nil ? "找不到容器" : "已选择"),
+                                tint: state.isWhitelisted(state.launchHackTarget.bundleID) || state.launchHackTargetPath == nil ? Color.orange : Color.accentCyan)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("未选择应用")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Color.primaryText)
+                        Text("先选择一个应用，再开始检测广告资源")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondaryText)
+                    }
+                    Spacer()
+                    StatusBadge(text: "未选择", tint: Color.orange)
+                }
+            }
+        }
+        .padding(15).panel()
+    }
+
     private var scanPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                if state.checkedIDs.count >= 2 {
-                    showSingleAppAlert = true
-                } else {
-                    runScan()
-                }
+                runScan()
             } label: {
                 HStack {
                     Image(systemName: "magnifyingglass")
@@ -1529,25 +1587,6 @@ struct LaunchHackView: View {
                 .buttonStyle(.plain)
             }
             Text(model.status).font(.system(size: 12)).foregroundStyle(Color.secondaryText)
-            // 「去除选中的广告」（Grace 2026-11-26）：扫描完成后才出现，
-            // 就在「开始扫描」下面；整块都是按钮，点哪儿都算。只去除
-            // 标记好的那批，不用回主页再走一遍。
-            if !model.isRunning && !model.gallery.isEmpty {
-                Button {
-                    showClearMarkedConfirm = true
-                } label: {
-                    Text("去除选中的广告 · \(markedCount) 项")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.appBackground)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(Color.primaryText, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(markedCount == 0 || state.isBusy)
-                .opacity(markedCount == 0 ? 0.45 : 1)
-            }
         }
         .padding(15).panel()
     }

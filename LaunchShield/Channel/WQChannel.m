@@ -161,6 +161,16 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     return NO;
 }
 
+- (void)invalidateContainers
+{
+    _containers = nil;
+    _containersAt = 0;
+    _containersLoaded = NO;
+    _groupContainers = nil;
+    _groupContainersAt = 0;
+    _groupContainersLoaded = NO;
+}
+
 - (void)resetRoute
 {
     wq_route_reset();

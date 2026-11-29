@@ -375,6 +375,30 @@ final class AppState: ObservableObject {
         selectedCandidatePaths = []
         scanTargets = []
     }
+
+    /// 一键取消全部勾选：跟逐个取消一样，勾选变了就把上次的扫描结果作废。
+    /// LaunchHack 页里选中它自己的目标应用（跟主页的选中互不影响）。
+    func selectLaunchHackTarget(_ container: ContainerInfo) {
+        if launchHackTargetChosen, !launchHackTarget.bundleID.isEmpty,
+           launchHackTarget.bundleID.caseInsensitiveCompare(container.bundleID) != .orderedSame {
+            deleteLaunchHackGallerySession()
+        }
+        launchHackTarget = AppTarget(bundleID: container.bundleID, name: container.name)
+        launchHackTargetChosen = true
+        launchHackTargetPath = container.path
+        launchHackUploadMessage = ""
+        log("LaunchHack 目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
+    }
+
+    func clearChecked() {
+        guard !checkedIDs.isEmpty else { return }
+        checkedIDs = []
+        beforeSnapshots = [:]
+        afterSnapshots = [:]
+        candidates = []
+        selectedCandidatePaths = []
+        scanTargets = []
+    }
     /// 最近一次扫描的识别数据（供上传攒指纹库用）。
     @Published var lastRecognition: [AppRecognition] = []
     /// 最近一次扫描跳过的已冻结 0 字节文件数（去重：不重复清零、不重复备份）。
@@ -466,6 +490,11 @@ final class AppState: ObservableObject {
     /// 用户在图片墙里手动标记的收集：跨应用保留、落盘保存，同步进
     /// 素材清单处理，上传时作规则候选（Grace 2026-11-21 定）。
     @Published var launchHackMarks: [LaunchHackCandidate] = []
+    /// LaunchHack 自己的目标应用：在 LaunchHack 页内单独选，
+    /// 跟主页的目标与勾选互不影响。
+    @Published var launchHackTarget: AppTarget = .baidu
+    @Published var launchHackTargetChosen = false
+    @Published private(set) var launchHackTargetPath: String?
     @Published var launchHackUploadMessage = ""
     @Published var isUploadingLaunchHackFindings = false
     /// 合并上传（扫描识别数据 + LaunchHack 识别数据）的进度与结果提示。
