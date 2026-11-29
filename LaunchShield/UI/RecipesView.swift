@@ -143,7 +143,8 @@ struct RecipesView: View {
         .buttonStyle(.plain)
     }
 
-    /// 一个应用一行：图标＋名字＋数量一行，右侧状态标＋结束守护。
+    /// 一个应用一行：图标＋名字＋数量，两个状态标显示在应用下面
+    /// （Grace 2026-11-30：放右侧会挤到「结束守护」按钮），右侧只留按钮。
     private func appRow(_ group: GuardedAppGroup) -> some View {
         let frozen = group.items.filter { $0.frozen }.count
         let recurred = group.items.filter { $0.lastState == RecipeState.recurred.rawValue }.count
@@ -159,43 +160,44 @@ struct RecipesView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.secondaryText)
                     .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                // 冻结状态标：直接按这一行条目的冻结数算，冻上、解冻
-                // 后复查一更新就跟着变（全部解冻、复发补冻都走复查）。
-                // 只有文件夹守护的应用没有文件条目可算，不标。
-                if !group.items.isEmpty {
-                    if frozen == group.items.count {
-                        StatusBadge(text: "已冻结", tint: Color.accentCyan)
-                    } else if frozen == 0 {
-                        StatusBadge(text: "未冻结", tint: Color.secondaryText)
+                HStack(spacing: 8) {
+                    // 冻结状态标：直接按这一行条目的冻结数算，冻上、解冻
+                    // 后复查一更新就跟着变（全部解冻、复发补冻都走复查）。
+                    // 只有文件夹守护的应用没有文件条目可算，不标。
+                    if !group.items.isEmpty {
+                        if frozen == group.items.count {
+                            StatusBadge(text: "已冻结", tint: Color.accentCyan)
+                        } else if frozen == 0 {
+                            StatusBadge(text: "未冻结", tint: Color.secondaryText)
+                        } else {
+                            StatusBadge(text: "部分冻结", tint: .orange)
+                        }
+                    }
+                    if recurred > 0 {
+                        StatusBadge(text: "有复发", tint: .orange)
+                    } else if missing > 0 && missing == group.items.count && !group.items.isEmpty {
+                        StatusBadge(text: "文件不见了", tint: .red)
                     } else {
-                        StatusBadge(text: "部分冻结", tint: .orange)
+                        StatusBadge(text: "守护中", tint: .green)
                     }
                 }
-                if recurred > 0 {
-                    StatusBadge(text: "有复发", tint: .orange)
-                } else if missing > 0 && missing == group.items.count && !group.items.isEmpty {
-                    StatusBadge(text: "文件不见了", tint: .red)
-                } else {
-                    StatusBadge(text: "守护中", tint: .green)
-                }
-                // 「结束守护」和备份页的「还原」一个样：白色胶囊按钮，
-                // 整块都能点（Grace 2026-11-26）。
-                Button {
-                    appToEndGuard = group.bundleID
-                } label: {
-                    Text("结束守护")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.appBackground)
-                        .padding(.horizontal, 17)
-                        .frame(height: 36)
-                        .background(Color.primaryText, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                .padding(.top, 2)
             }
+            Spacer(minLength: 8)
+            // 「结束守护」和备份页的「还原」一个样：白色胶囊按钮，
+            // 整块都能点（Grace 2026-11-26）。
+            Button {
+                appToEndGuard = group.bundleID
+            } label: {
+                Text("结束守护")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.appBackground)
+                    .padding(.horizontal, 17)
+                    .frame(height: 36)
+                    .background(Color.primaryText, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 13)
     }
