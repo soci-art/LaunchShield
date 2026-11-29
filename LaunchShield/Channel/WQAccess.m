@@ -4625,15 +4625,35 @@ BOOL wq_set_immutable(NSString *path, BOOL immutable, NSString **errorText)
     uint32_t flags = immutable ? (st.st_flags | (uint32_t)UF_IMMUTABLE)
                                : (st.st_flags & ~(uint32_t)UF_IMMUTABLE);
     if (st.st_flags == flags) return YES;
-    if (chflags(path.fileSystemRepresentation, flags) != 0) {
-        int err = errno;
-        wq_log(@"chflags %@ (%@) failed: %@", path, immutable ? @"freeze" : @"unfreeze", wq_errno(err));
-        if (errorText) *errorText = [(immutable ? @"冻结失败：" : @"解冻失败：") stringByAppendingString:wq_errno(err)];
-        errno = err;
-        return NO;
+    if (chflags(path.fileSystemRepresentation, flags) == 0) {
+        wq_log(@"chflags %@ -> %@", path, immutable ? @"frozen" : @"unfrozen");
+        return YES;
     }
-    wq_log(@"chflags %@ -> %@", path, immutable ? @"frozen" : @"unfrozen");
-    return YES;
+    int pathErr = errno;
+    // 路径式 chflags 对「符号链接 / 通过扩展拿到但路径被加固」的目录会
+    // 返回 EPERM（构建 9 的文件夹守护：解冻、冻结都失败）。再走 fd 版本：
+    // 打开真实对象后 fchflags，权限判定落在对象本身而不是路径解析上。
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && wq_is_denied(errno) && wq_grant(path)) {
+        fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    }
+    BOOL viaFD = NO;
+    if (fd >= 0) {
+        viaFD = fchflags(fd, flags) == 0;
+        int fdErr = errno;
+        close(fd);
+        if (viaFD) {
+            wq_log(@"chflags (fd) %@ -> %@", path, immutable ? @"frozen" : @"unfrozen");
+            return YES;
+        }
+        if (!viaFD) pathErr = fdErr;
+    }
+    wq_log(@"chflags %@ (%@) failed: %@ (uid %d mode %o flags 0x%x)", path,
+           immutable ? @"freeze" : @"unfreeze", wq_errno(pathErr),
+           (int)st.st_uid, (unsigned int)st.st_mode, (unsigned int)st.st_flags);
+    if (errorText) *errorText = [(immutable ? @"冻结失败：" : @"解冻失败：") stringByAppendingString:wq_errno(pathErr)];
+    errno = pathErr;
+    return NO;
 }
 
 BOOL wq_is_immutable(NSString *path)

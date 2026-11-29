@@ -162,7 +162,10 @@ final class LibraryStore {
                 ])
             }
         }
-        let handle = try FileHandle(forWritingTo: journalURL)
+        // 用 forUpdating 打开（读写）：追加前要读末尾一个字节判断上次是否
+        // 死在半行上，只写句柄读不了，第二份备份起就会抛「打不开」——构建
+        // 9 的批量清零里 3,923 个文件全卡在这里。
+        let handle = try FileHandle(forUpdating: journalURL)
         defer { try? handle.close() }
         let end = try handle.seekToEnd()
         if end > 0 {
