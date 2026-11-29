@@ -886,7 +886,7 @@ final class AppState: ObservableObject {
                         self.sweepAdDirectories(reason: "快捷指令复查") { cleared in
                             self.checkRecipes(silent: true)
                             let text = cleared > 0
-                                ? "复查完成：清掉 \(cleared) 个新冒出来的广告文件，都已备份并冻结"
+                                ? "复查完成：清掉 \(cleared) 个新冒出来的广告文件，都已" + (fastMode ? "清除并冻结（极速模式）" : "备份并冻结")
                                 : "复查完成：没有新冒出来的广告文件"
                             self.log("快捷指令复查：\(text)", .notice)
                             completion(text)
@@ -5040,7 +5040,7 @@ DispatchQueue.main.async {
             }
         }
         if cleared > 0 {
-            log("\(reason)：共清掉 \(cleared) 个新冒出来的广告文件，已备份并冻结", .notice)
+            log("\(reason)：共清掉 \(cleared) 个新冒出来的广告文件，" + (fastMode ? "已清除并冻结（极速模式）" : "已备份并冻结"), .notice)
         }
         AppState.sweepInFlight = false
         if !newBackups.isEmpty || !newRecipes.isEmpty || !newGuards.isEmpty {
