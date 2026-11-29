@@ -121,7 +121,7 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 /// APFS clone：1 = 已克隆（不占写入配额）、0 = 不支持（调用方改走流式拷贝）、-1 = 失败。
 - (int)cloneFromLocalFile:(NSString *)path
                    source:(NSString *)source
-        expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *_Nullable)version;
 /// Streams a local file over the target (restore of an existing file).
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source;
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;

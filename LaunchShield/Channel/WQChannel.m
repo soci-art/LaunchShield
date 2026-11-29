@@ -991,7 +991,7 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
 
 - (int)cloneFromLocalFile:(NSString *)path
                    source:(NSString *)source
-        expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *_Nullable)version
 {
     return wq_clone_from_file(path, source, version);
 }
