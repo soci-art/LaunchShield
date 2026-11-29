@@ -2253,7 +2253,7 @@ final class AppState: ObservableObject {
                 self.lastRecognition = recognition
                 self.lastScanSkippedFrozen = skippedFrozen
                 if skippedFrozen > 0 {
-                    self.log("扫描跳过已冻结的 0 字节文件 \(skippedFrozen) 个（不重复清零、不重复备份）", .info)
+                    self.log(self.fastMode ? "扫描跳过已冻结的 0 字节文件 \(skippedFrozen) 个（不重复清除、不重复冻结）" : "扫描跳过已冻结的 0 字节文件 \(skippedFrozen) 个（不重复清零、不重复备份）", .info)
                 }
                 if singleNetdisk, let splash = selfSoldSplash {
                     let root = scanSet[0].path
@@ -3853,6 +3853,10 @@ final class AppState: ObservableObject {
             return
         }
 
+        if fastMode {
+            report(false, "极速模式不备份：这条入口需要备份，请改用主页「开始去除」统一处理。")
+            return
+        }
         isBusy = true
         busyText = "正在核验资源、备份并同步冻结规则…"
         work.async {
