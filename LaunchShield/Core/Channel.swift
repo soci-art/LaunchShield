@@ -56,14 +56,14 @@ final class Channel {
 
     func containers(force: Bool = false) -> [ContainerInfo] {
         if force { invalidateContainers() }
-        raw.appContainers().map {
+        return raw.appContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "")
         }
     }
 
     func groupContainers(force: Bool = false) -> [ContainerInfo] {
         if force { invalidateContainers() }
-        raw.groupContainers().map {
+        return raw.groupContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "", isGroup: true)
         }
     }
