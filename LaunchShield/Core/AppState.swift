@@ -2010,21 +2010,26 @@ final class AppState: ObservableObject {
     /// 上千行的列表里太贵，所以按容器列表刷新时取一次存下来。
     private(set) var kernelMainAppIDs: Set<String> = []
     private(set) var kernelExtensionIDs: Set<String> = []
+    private var kernelIDSetsLoaded = false
 
-    /// 刷新上面两份集合。只在容器列表更新后调用。
+    /// 刷新上面两份集合。容器列表更新后调用；链路上线但没刷新容器时
+    /// 也会在 isMainApp 里懒加载一次，否则「扩展不算主应用」这条会失效。
     func reloadKernelAppIDSets() {
         guard wq_kernel_active() else {
             kernelMainAppIDs = []
             kernelExtensionIDs = []
+            kernelIDSetsLoaded = false
             return
         }
         kernelExtensionIDs = wq_extension_bundle_ids()
         kernelMainAppIDs = wq_main_app_bundle_ids()
+        kernelIDSetsLoaded = true
     }
 
     func isMainApp(_ container: ContainerInfo) -> Bool {
         if container.isGroup { return false }
         guard wq_kernel_active() else { return true }
+        if !kernelIDSetsLoaded { reloadKernelAppIDSets() }
         let extensionIDs = kernelExtensionIDs
         if extensionIDs.contains(container.bundleID) { return false }
         let ids = kernelMainAppIDs

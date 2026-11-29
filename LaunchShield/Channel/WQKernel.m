@@ -348,5 +348,17 @@ BOOL wq_kernel_start(void)
     } else {
         wq_log(@"kernel: sandbox_escape returned %d; the chain is not active", escape);
     }
+    if (!active) {
+        // Stage 2 failed, but stage 1 already wrote into the sprayed pcbs. Kernel
+        // read/write is up and the OOB window is still ours, so put every field
+        // back now: leaving them armed means the next exit panics even though
+        // this attempt was reported as a plain failure.
+        int repaired = kexploit_repair_poison();
+        int restored = kexploit_filter_armed() ? kexploit_filter_set(0) : 0;
+        @synchronized (wq_kernel_lock()) {
+            gKernelQuiesced = (restored == 0);
+        }
+        wq_log(@"kernel: stage 2 failed; icmp6 restore code=%d, %d leftover field(s) repaired", restored, repaired);
+    }
     return active;
 }

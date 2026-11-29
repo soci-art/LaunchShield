@@ -73,7 +73,9 @@ final class LibraryStore {
         }
         journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644)
         load()
-        collectGarbageBlobs()
+        // 索引读不出来时不要扫 blob：这时 file.backups 是不完整的，按它去判
+        // 「谁的字节没人引用」会把还记在损坏索引里的备份一起删掉。
+        if loadFailure == nil { collectGarbageBlobs() }
     }
 
     func load() {
