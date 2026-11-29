@@ -2488,21 +2488,26 @@ final class AppState: ObservableObject {
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
                         // 这里只复查文件身份（inode/大小/时间），不再把整份
                         // 素材重算一遍 MD5——大视频上这一遍就是几十 MB 的读。
-                        let postBackupVersion = try self.channel.fileVersion(targetFile.path)
-                        guard let sourceVersion = record.sourceVersion,
-                              postBackupVersion.isSameObject(as: sourceVersion) else {
-                            throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
-                        }
-                        if wasImmutable {
-                            stage = "解冻"
-                            try self.channel.setImmutable(targetFile.path, false)
-                            self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
-                        }
-                        stage = "写前复查"
-                        guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
-                              !preWriteItem.isDirectory, !preWriteItem.isSymlink,
-                              preWriteItem.size == record.originalSize else {
-                            throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
+                        // 极速模式跳过这两道复查：文件在上一步已经清零并
+                        // 冻结（身份在原生下手前已核对），按未动过的文件
+                        // 复查会把清好的文件误报成失败。
+                        if !self.fastMode {
+                            let postBackupVersion = try self.channel.fileVersion(targetFile.path)
+                            guard let sourceVersion = record.sourceVersion,
+                                  postBackupVersion.isSameObject(as: sourceVersion) else {
+                                throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
+                            }
+                            if wasImmutable {
+                                stage = "解冻"
+                                try self.channel.setImmutable(targetFile.path, false)
+                                self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
+                            }
+                            stage = "写前复查"
+                            guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
+                                  !preWriteItem.isDirectory, !preWriteItem.isSymlink,
+                                  preWriteItem.size == record.originalSize else {
+                                throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
+                            }
                         }
                         // truncate(_:matching:expectedMD5:) 在真正写入前会再核对
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
