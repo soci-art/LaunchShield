@@ -1581,6 +1581,13 @@ final class AppState: ObservableObject {
     /// LaunchServices 已有分类的保持原样，不覆盖。
     /// 当前进程占用明细（phys_footprint 与 jetsam 口径接近），
     /// 崩溃排查用。压缩/内部页 + 沙盒句柄数能区分是堆、页缓存还是句柄。
+    /// 内存闸门：按设备物理内存给上限（约 35%），最多 2.2 GB、最少 900 MB。
+    /// 几千个文件的设备和大容量设备用同一条规则，不会在 4 GB 机型上冲过头。
+    var memoryGuardMB: Int {
+        let physicalMB = Int(ProcessInfo.processInfo.physicalMemory / 1024 / 1024)
+        return min(2200, max(900, Int(Double(physicalMB) * 0.35)))
+    }
+
     /// 只要数字，用于内存闸门。
     func footprintMB() -> Int {
         var info = task_vm_info_data_t()
@@ -2369,7 +2376,7 @@ final class AppState: ObservableObject {
                     _ = malloc_zone_pressure_relief(nil, 0)
                     let afterMB = self.footprintMB()
                     self.log("清零检查点：\(index)/\(targets.count)，常驻 \(afterMB) MB（交还 \(max(0, beforeMB - afterMB))）", .info)
-                    if self.footprintMB() >= 2200 {
+                    if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
                         self.log("内存接近单进程上限：先停下，重新打开 App 后再点去除（待清除清单已保存，不用重新扫描）", .warning)
@@ -2734,7 +2741,7 @@ final class AppState: ObservableObject {
                         _ = malloc_zone_pressure_relief(nil, 0)
                         let afterMB = self.footprintMB()
                         self.log("还原检查点：\(processed)/\(records.count)，常驻 \(afterMB) MB（交还 \(max(0, beforeMB - afterMB))）", .info)
-                        if self.footprintMB() >= 2200 {
+                        if self.footprintMB() >= self.memoryGuardMB {
                             paused = true
                             self.log("内存接近单进程上限：先停下，重新打开 App 后再点还原（游标已保存）", .warning)
                             break
