@@ -1525,6 +1525,19 @@ final class AppState: ObservableObject {
     /// LaunchServices 已有分类的保持原样，不覆盖。
     /// 当前进程占用明细（phys_footprint 与 jetsam 口径接近），
     /// 崩溃排查用。压缩/内部页 + 沙盒句柄数能区分是堆、页缓存还是句柄。
+    /// 只要数字，用于内存闸门。
+    func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Int(info.phys_footprint / 1024 / 1024)
+    }
+
     func residentMB() -> String {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -2293,6 +2306,11 @@ final class AppState: ObservableObject {
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
                 if index > 0, index % 50 == 0 {
                     self.log("清零检查点：\(index)/\(targets.count)，常驻 \(self.residentMB()) MB", .info)
+                    if self.footprintMB() >= 2200 {
+                        paused = true
+                        self.log("内存接近单进程上限：先停下，重新打开 App 后再点去除（已清掉的文件会跳过，不会重复备份）", .warning)
+                        break
+                    }
                 }
                 // 数据库文件被所属应用常驻锁着：写尝试必然失败，还会把
                 // 界面弄出双份（构建 43 定案），直接跳过——不备份、
@@ -2555,7 +2573,7 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    self.presentCompletionAlert("已暂停：系统收回了后台时间或写满了当天的写入额度，已经清掉 \(done) 个文件。回到前台后再点「开始去除广告」，会把剩下的再清一遍。")
+                    self.presentCompletionAlert("已暂停：内存接近单进程上限、系统收回后台时间或用完了写入额度，已经清掉 \(done) 个文件。重新打开 App 后再点「开始去除广告」，剩下的会继续清（已清掉的不会重复）。")
                 } else {
                     self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
                 }
@@ -2648,6 +2666,11 @@ final class AppState: ObservableObject {
                     self.channel.releaseGrants()
                     if processed % 200 == 0 {
                         self.log("还原检查点：\(processed)/\(records.count)，常驻 \(self.residentMB()) MB", .info)
+                        if self.footprintMB() >= 2200 {
+                            paused = true
+                            self.log("内存接近单进程上限：先停下，重新打开 App 后再点还原（游标已保存）", .warning)
+                            break
+                        }
                     }
                     if WriteBudget.exhausted {
                         paused = true
