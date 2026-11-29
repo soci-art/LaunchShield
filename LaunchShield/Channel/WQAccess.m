@@ -1065,8 +1065,18 @@ static int wq_open_directory_flags(NSString *path, int flags);
 static BOOL wq_stream(int in, int out, NSString **errorText)
 {
     static const size_t kChunk = 1 << 20;
-    uint8_t *buf = malloc(kChunk);
-    if (!buf) { if (errorText) *errorText = WQLocalized(@"Out of memory"); return NO; }
+    // 复用一块进程级缓冲：每个文件 malloc/free 1 MB，分配器会把页留在
+    // 进程里，长批量里就是每文件约 1 MB 的 footprint（build 29 实测）。
+    static uint8_t *gStreamBuf;
+    static NSLock *gStreamLock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gStreamBuf = malloc(kChunk);
+        gStreamLock = [NSLock new];
+    });
+    [gStreamLock lock];
+    uint8_t *buf = gStreamBuf;
+    if (!buf) { [gStreamLock unlock]; if (errorText) *errorText = WQLocalized(@"Out of memory"); return NO; }
     BOOL ok = YES;
     for (;;) {
         ssize_t n = read(in, buf, kChunk);
@@ -1081,7 +1091,7 @@ static BOOL wq_stream(int in, int out, NSString **errorText)
         }
         if (!ok) break;
     }
-    free(buf);
+    [gStreamLock unlock];
     if (ok && fsync(out) != 0) { ok = NO; if (errorText) *errorText = wq_errno(errno); }
     return ok;
 }
