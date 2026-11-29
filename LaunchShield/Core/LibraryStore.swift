@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct LibraryFile: Codable {
     var recipes: [Recipe] = []
@@ -49,6 +50,9 @@ final class LibraryStore {
     /// 直接删除日志文件，追加正好打开时会失败（真机清零出现过
     /// “The file couldn't be opened.”把文件跳过）。现在全部串行。
     private let lock = NSRecursiveLock()
+    /// 日志文件的常驻 fd：每条记录开一个 FileHandle 在长批量里会留下
+    /// 每文件几 MB 的 Foundation 缓冲，改成 POSIX 追加后不再按文件增长。
+    private var journalFD: Int32 = -1
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -65,6 +69,7 @@ final class LibraryStore {
         if !FileManager.default.fileExists(atPath: journalURL.path) {
             FileManager.default.createFile(atPath: journalURL.path, contents: nil)
         }
+        journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644)
         load()
         collectGarbageBlobs()
     }
@@ -122,10 +127,9 @@ final class LibraryStore {
         loadFailure = nil
         // 合并已完成：把日志截断为 0，保留文件本身。删除文件会和并发
         // 追加撞车，截断则不会——追加永远能打开同一个 inode。
-        if let handle = try? FileHandle(forWritingTo: journalURL) {
-            try? handle.truncate(atOffset: 0)
-            try? handle.synchronize()
-            try? handle.close()
+        if journalFD >= 0 {
+            _ = ftruncate(journalFD, 0)
+            _ = fsync(journalFD)
         }
     }
 
@@ -155,35 +159,30 @@ final class LibraryStore {
                 NSLocalizedDescriptionKey: "备份记录含换行，无法写入日志"
             ])
         }
-        if !FileManager.default.fileExists(atPath: journalURL.path) {
-            guard FileManager.default.createFile(atPath: journalURL.path, contents: nil) else {
-                throw CocoaError(.fileWriteUnknown, userInfo: [
-                    NSLocalizedDescriptionKey: "备份登记日志无法创建：\(journalURL.path)"
-                ])
-            }
+        if journalFD < 0 {
+            journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644)
         }
-        // 用 forUpdating 打开（读写）：追加前要读末尾一个字节判断上次是否
-        // 死在半行上，只写句柄读不了，第二份备份起就会抛「打不开」——构建
-        // 9 的批量清零里 3,923 个文件全卡在这里。
-        let handle = try FileHandle(forUpdating: journalURL)
-        defer { try? handle.close() }
-        let end = try handle.seekToEnd()
+        guard journalFD >= 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "备份登记日志无法打开：\(journalURL.path)"
+            ])
+        }
+        let end = lseek(journalFD, 0, SEEK_END)
         if end > 0 {
-            // 上次进程要是正好死在写一半的地方，文件末尾会留半行、
-            // 没有换行；直接续写会把新记录跟半行粘成一行，回放时
-            // 两条都解不出来。先给半行补上换行收尾，新记录另起
-            // 一行（半行回放时会被当坏行跳过，不影响别人）。
-            try handle.seek(toFileOffset: end - 1)
-            let last = try handle.read(upToCount: 1) ?? Data()
-            _ = try handle.seekToEnd()
-            if last.first != UInt8(0x0A) {
-                try handle.write(contentsOf: Data([UInt8(0x0A)]))
+            var last: UInt8 = 0
+            if pread(journalFD, &last, 1, end - 1) == 1, last != 0x0A {
+                try JournalWriter.writeAll(Data([0x0A]), to: journalFD)
             }
         }
-        try handle.write(contentsOf: data)
-        try handle.write(contentsOf: Data([UInt8(0x0A)]))
-        try handle.synchronize()
+        try JournalWriter.writeAll(data, to: journalFD)
+        try JournalWriter.writeAll(Data([0x0A]), to: journalFD)
+        if fsync(journalFD) != 0 {
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "备份登记日志同步失败"
+            ])
+        }
     }
+}
 
     /// Best-effort save for non-destructive metadata updates. Critical
     /// backup registration uses registerBackup(_:) and propagates errors.
@@ -292,5 +291,25 @@ enum WriteBudget {
         defer { lock.unlock() }
         rollIfNeeded()
         return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= dailyLimit
+    }
+}
+
+
+/// 把一段字节完整追加到日志 fd（处理部分写）。
+enum JournalWriter {
+    static func writeAll(_ data: Data, to fd: Int32) throws {
+        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let written = write(fd, base.advanced(by: offset), raw.count - offset)
+                if written <= 0 {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [
+                        NSLocalizedDescriptionKey: "备份登记日志写入失败"
+                    ])
+                }
+                offset += written
+            }
+        }
     }
 }

@@ -1927,9 +1927,9 @@ int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *
         if (fchflags(cloned, 0) != 0) {
             wq_log(@"clone: cannot clear flags on %@ (%@); continuing", temp, wq_errno(errno));
         }
-        if (fsync(cloned) != 0) {
-            wq_log(@"clone: fsync of the clone failed for %@ (%@); continuing", temp, wq_errno(errno));
-        }
+        // 不再对每个 clone 逐个 fsync：长批量里这是每文件一次落盘事务，
+        // 既慢又会把文件页/事务记到进程头上。clone 本身是 CoW，内容由源文件保证。
+
     }
     if (cloned >= 0) close(cloned);
     if (ok) {
