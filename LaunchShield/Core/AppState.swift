@@ -2379,7 +2379,11 @@ final class AppState: ObservableObject {
                     if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
-                        self.log("内存接近单进程上限：先停下，重新打开 App 后再点去除（待清除清单已保存，不用重新扫描）", .warning)
+                        // 不断进程也要让主页立刻出现「继续去除」：暂停后
+                        // 用户看到的第一颗按钮仍是「开始扫描」，就会再扫一遍，
+                        // 这正是之前反复重扫的直接原因。
+                        self.restoredPendingCount = self.scanTargets.count
+                        self.log("内存接近单进程上限：已停下并保留待清除清单（\(self.scanTargets.count) 个），点「继续去除」即可，不用重新扫描", .warning)
                         break
                     }
                 }
