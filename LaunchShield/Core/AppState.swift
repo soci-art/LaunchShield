@@ -2421,7 +2421,8 @@ final class AppState: ObservableObject {
                         let located = location(of: targetFile, ownerID: ownerID)
                         stage = "备份"
                         let memSample = index % 50 == 0
-                        let memBeforeBackup = memSample ? self.footprintMB() : 0
+                        let memIterationStart = memSample ? self.footprintMB() : 0
+                        let memBeforeBackup = memIterationStart
                         let backupStarted = Date().timeIntervalSince1970
                         // 单个文件的工作包在自己的 autorelease pool 里：
                         // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
@@ -2466,12 +2467,13 @@ final class AppState: ObservableObject {
                         let truncateStarted = Date().timeIntervalSince1970
                         try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
+                        let memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {
-                            let memAfterTruncate = self.footprintMB()
                             self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
                         }
                         done += 1
                         self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
+                        let memAfterClearLog = memSample ? self.footprintMB() : 0
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
                         // 才登记，优量汇、穿山甲这些清完不进名单、守护巡不到。
                         // 共享组里的文件把组标识一并记进配方，巡逻时按组容器
@@ -2503,6 +2505,10 @@ final class AppState: ObservableObject {
                             guard self.channel.isImmutable(targetFile.path) else { throw ChannelFailure("冻结状态未能确认") }
                             frozenCount += 1
                             self.log("已冻结：\(targetFile.relativePath)", .success)
+                            if memSample {
+                                let memAfterFreeze = self.footprintMB()
+                                self.log("阶段样本2：清零日志 +\(max(0, memAfterClearLog - memAfterTruncate)) MB，冻结 +\(max(0, memAfterFreeze - memAfterClearLog)) MB，整轮 +\(max(0, memAfterFreeze - memIterationStart)) MB", .info)
+                            }
                         } catch {
                             var finalError = error
                             if wasImmutable {
