@@ -192,6 +192,16 @@ struct ContentView: View {
                               state.refreezeRelapsed()
                           }],
                           onCancel: { showRefreezeConfirm = false })
+            } else if state.showFastModeConfirm {
+                AppDialog(icon: "bolt.fill",
+                          title: "开启极速模式？",
+                          message: "极速模式只清除并冻结，不保留备份；清掉的文件无法还原，备份记录页也不会有新记录。",
+                          actions: [AppDialogAction(title: "开启", style: .destructive) {
+                              state.fastMode = true
+                              state.showFastModeConfirm = false
+                          }],
+                          cancelTitle: "取消",
+                          onCancel: { state.showFastModeConfirm = false })
             } else if state.offerBudgetOverride {
                 AppDialog(icon: "exclamationmark.triangle",
                           title: "今天的写入额度用完了",
@@ -817,7 +827,9 @@ struct ContentView: View {
                 }
             }
             .panel(radius: 20)
-            Toggle(isOn: $state.fastMode) {
+            Toggle(isOn: Binding(get: { state.fastMode }, set: { newValue in
+                if newValue { state.showFastModeConfirm = true } else { state.fastMode = false }
+            })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("极速模式（不备份）")
                         .font(.system(size: 13, weight: .semibold))
