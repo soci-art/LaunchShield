@@ -4459,18 +4459,34 @@ final class AppState: ObservableObject {
             return
         }
         isBusy = true
-        busyText = "正在重新冻结已复发的文件…"
-        workProgress = WorkProgress(label: "正在重新冻结已复发的文件", done: 0,
+        busyText = "正在重新去除并冻结已复发文件…"
+        workProgress = WorkProgress(label: "正在重新去除并冻结已复发文件", done: 0,
                                     total: targets.count, detail: nil)
         work.async {
             var done = 0
             var newBackups: [BackupRecord] = []
             for (index, recipe) in targets.enumerated() {
-                defer { self.reportWorkProgress(label: "正在重新冻结已复发的文件", done: index + 1, total: targets.count) }
+                defer { self.reportWorkProgress(label: "正在重新去除并冻结已复发文件", done: index + 1, total: targets.count) }
                 guard let root = self.channel.rootPath(bundleID: recipe.bundleID, groupID: recipe.groupID) else { continue }
                 let full = RecipeEngine.fullPath(recipe, container: root)
                 guard let item = self.channel.item(at: full), !item.isDirectory, !item.isSymlink, item.size > 0 else { continue }
                 if DatabaseFile.matches(relativePath: recipe.relativePath) { continue }
+                if self.fastMode {
+                    let wasImmutable = self.channel.isImmutable(full)
+                    do {
+                        if wasImmutable { try self.channel.setImmutable(full, false) }
+                        guard let version = try? self.channel.fileVersion(full) else {
+                            throw ChannelFailure("无法读取文件身份")
+                        }
+                        try self.channel.clearAndFreeze(full, matching: version)
+                        done += 1
+                        self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
+                    } catch {
+                        if wasImmutable { try? self.channel.setImmutable(full, true) }
+                        self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    }
+                    continue
+                }
                 do {
                     let wasImmutable = self.channel.isImmutable(full)
                     let preBackupDigest = try self.channel.md5(full)
@@ -4481,6 +4497,9 @@ final class AppState: ObservableObject {
                                                                 source: "复发重冻",
                                                                 groupID: recipe.groupID,
                                                                 channel: self.channel)
+                    self.store.file.backups.removeAll {
+                        $0.bundleID == recipe.bundleID && $0.relativePath == recipe.relativePath && $0.groupID == recipe.groupID
+                    }
                     try self.store.registerBackup(record)
                     newBackups.append(record)
                     do {
@@ -4510,9 +4529,9 @@ final class AppState: ObservableObject {
                         throw error
                     }
                     done += 1
-                    self.log("已重新冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
+                    self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
                 } catch {
-                    self.log("重新冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
                 }
             }
             DispatchQueue.main.async {
