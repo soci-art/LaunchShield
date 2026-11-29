@@ -355,6 +355,8 @@ final class AppState: ObservableObject {
     }
     /// 一键勾选选中的应用（批量扫描/清零的目标集）；为空时按单个目标走。
     /// 极速模式：只清除并冻结，不备份（清掉后无法还原）。
+    @Published var showFastModeConfirm = false
+
     @Published var fastMode: Bool = UserDefaults.standard.bool(forKey: "ls.fastMode") {
         didSet { UserDefaults.standard.set(fastMode, forKey: "ls.fastMode") }
     }
