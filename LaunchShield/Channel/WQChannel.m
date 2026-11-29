@@ -41,6 +41,7 @@
 - (BOOL)activate:(NSString **)error;
 @end
 
+static NSMutableDictionary<NSString *, MCMRetainedLease *> *MCMActiveLeases(void);
 
 @implementation WQOp
 
@@ -183,6 +184,44 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
             return NO;
     }
     return NO;
+}
+
+- (void)releaseLeases
+{
+    NSMutableDictionary *leases = MCMActiveLeases();
+    @synchronized (leases) {
+        // 把 MCM 租约全部放掉。长任务（还原/清零）跨几十个容器连续跑时，
+        // 这些租约会一直攒着；应用一被挂起，系统会以 0xDEAD10CC
+        //（挂起时仍持有文件/容器锁）把进程杀掉。
+        [leases removeAllObjects];
+    }
+}
+
+- (void)releaseGrants
+{
+    wq_release_grants();
+}
+
+- (NSInteger)grantCount
+{
+    return (NSInteger)wq_grant_count();
+}
+
+- (int)cloneFromLocalFile:(NSString *)path
+                   source:(NSString *)source
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version
+{
+    return wq_clone_from_file(path, source, version);
+}
+
+- (void)invalidateContainers
+{
+    _containers = nil;
+    _containersAt = 0;
+    _containersLoaded = NO;
+    _groupContainers = nil;
+    _groupContainersAt = 0;
+    _groupContainersLoaded = NO;
 }
 
 - (void)resetRoute
@@ -604,7 +643,7 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
 - (NSArray<WQAppContainer *> *)appContainers
 {
     NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
-    if (_containersLoaded && now - _containersAt < 30) return _containers;
+    if (_containersLoaded && now - _containersAt < 300) return _containers;
 
     // Primary: the original scan machinery over both container roots (asks
     // the container manager every class, then the LaunchServices database,
@@ -702,7 +741,7 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
 - (NSArray<WQAppContainer *> *)groupContainers
 {
     NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
-    if (_groupContainersLoaded && now - _groupContainersAt < 30) return _groupContainers;
+    if (_groupContainersLoaded && now - _groupContainersAt < 300) return _groupContainers;
 
     // Shared App Group containers: the metadata plist's identifier IS the
     // group id (e.g. group.com.example.app), which is what we label by.
@@ -994,6 +1033,14 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
     return [WQOp ok:@(0)];
 }
 
+- (WQOp *)truncateFileWithoutBackup:(NSString *)path expectingVersion:(NSDictionary<NSString *,NSNumber *> *)version
+{
+    NSString *error = nil;
+    if (!version || !wq_truncate_if_unchanged_without_backup(path, version, &error))
+        return [WQOp fail:[self messageFor:error fallback:@"目标文件身份或内容已变化，已取消去除"]];
+    return [WQOp ok:@(0)];
+}
+
 
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source
 {
@@ -1082,30 +1129,10 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
 
 - (WQOp *)md5OfFile:(NSString *)path
 {
-    struct stat st;
-    if (!wq_stat(path, &st)) return [WQOp fail:@"找不到这个文件"];
-    if (!S_ISREG(st.st_mode)) return [WQOp fail:@"这个路径不是普通文件"];
-    CC_MD5_CTX context;
-    CC_MD5_Init(&context);
-    unsigned long long offset = 0;
-    unsigned long long total = (unsigned long long)st.st_size;
-    const NSUInteger chunkSize = 1 << 20;
-    while (offset < total) {
-        @autoreleasepool {
-            NSString *error = nil;
-            NSData *chunk = wq_read_range(path, offset, chunkSize, &error);
-            if (!chunk || chunk.length == 0) {
-                return [WQOp fail:[self messageFor:error fallback:@"算校验值时读不了这个文件"]];
-            }
-            CC_MD5_Update(&context, chunk.bytes, (CC_LONG)chunk.length);
-            offset += chunk.length;
-        }
-    }
-    unsigned char digest[CC_MD5_DIGEST_LENGTH];
-    CC_MD5_Final(digest, &context);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
-    for (NSUInteger i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
-    return [WQOp ok:[hex copy]];
+    NSString *error = nil;
+    NSString *digest = wq_md5_of_file(path, &error);
+    if (!digest) return [WQOp fail:[self messageFor:error fallback:@"算校验值时读不了这个文件"]];
+    return [WQOp ok:digest];
 }
 
 - (BOOL)fileExists:(NSString *)path

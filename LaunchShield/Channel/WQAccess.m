@@ -29,6 +29,7 @@
 #import <string.h>
 #import <stdatomic.h>
 #import <sys/clonefile.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
 #import <sys/mount.h>
 #import <sys/xattr.h>
@@ -957,6 +958,30 @@ BOOL wq_grant(NSString *path)
     return handle >= 0;
 }
 
+NSUInteger wq_grant_count(void)
+{
+    NSRecursiveLock *lock = gGrantLock;
+    if (!lock) return 0;
+    [lock lock];
+    NSUInteger count = gGrants.count;
+    [lock unlock];
+    return count;
+}
+
+void wq_release_grants(void)
+{
+    NSRecursiveLock *lock = gGrantLock;
+    if (!lock) return;
+    [lock lock];
+    for (NSString *key in gGrantOrder) {
+        NSNumber *handle = gGrants[key];
+        if (handle) wq_release_handle(handle.longLongValue);
+    }
+    [gGrants removeAllObjects];
+    [gGrantOrder removeAllObjects];
+    [lock unlock];
+}
+
 BOOL wq_probe_channel(NSString **errorText)
 {
     // This is the same directory the file browser must enumerate. A successful
@@ -1040,8 +1065,18 @@ static int wq_open_directory_flags(NSString *path, int flags);
 static BOOL wq_stream(int in, int out, NSString **errorText)
 {
     static const size_t kChunk = 1 << 20;
-    uint8_t *buf = malloc(kChunk);
-    if (!buf) { if (errorText) *errorText = WQLocalized(@"Out of memory"); return NO; }
+    // 复用一块进程级缓冲：每个文件 malloc/free 1 MB，分配器会把页留在
+    // 进程里，长批量里就是每文件约 1 MB 的 footprint（build 29 实测）。
+    static uint8_t *gStreamBuf;
+    static NSLock *gStreamLock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gStreamBuf = malloc(kChunk);
+        gStreamLock = [NSLock new];
+    });
+    [gStreamLock lock];
+    uint8_t *buf = gStreamBuf;
+    if (!buf) { [gStreamLock unlock]; if (errorText) *errorText = WQLocalized(@"Out of memory"); return NO; }
     BOOL ok = YES;
     for (;;) {
         ssize_t n = read(in, buf, kChunk);
@@ -1056,7 +1091,7 @@ static BOOL wq_stream(int in, int out, NSString **errorText)
         }
         if (!ok) break;
     }
-    free(buf);
+    [gStreamLock unlock];
     if (ok && fsync(out) != 0) { ok = NO; if (errorText) *errorText = wq_errno(errno); }
     return ok;
 }
@@ -1632,6 +1667,24 @@ static BOOL wq_finish_fd(int fd, BOOL ok, int *err)
     return ok;
 }
 
+// 清零专用：调用方已经有一份完整备份，这里不再做原生写前快照，也不逐文件
+// fsync。两次 clone + 两次 fsync 是长批量里每文件固定开销的来源。
+BOOL wq_truncate_if_unchanged_without_backup(NSString *path, NSDictionary *expected, NSString **errorText)
+{
+    WQMutation mutation;
+    if (!wq_mutation_open(path, expected, &mutation, O_RDWR, errorText)) return NO;
+    BOOL ok = lseek(mutation.fd, 0, SEEK_SET) >= 0 && ftruncate(mutation.fd, 0) == 0;
+    if (!ok) {
+        if (errorText) *errorText = wq_errno(errno);
+    } else if (!wq_mutation_current(path, &mutation, NO, errorText)) {
+        ok = NO;
+    }
+    close(mutation.fd);
+    mutation.fd = -1;
+    wq_mutation_close(&mutation);
+    return ok;
+}
+
 static BOOL wq_write_checked(NSString *path, NSData *data, NSDictionary *expected,
                              NSDictionary **savedVersion, BOOL verify, NSString **errorText)
 {
@@ -1852,6 +1905,82 @@ BOOL wq_copy_to_local(NSString *path, NSString *dest, NSString **errorText)
     return ok;
 }
 
+int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *, NSNumber *> *expected)
+{
+    struct stat before = {0};
+    BOOL haveBefore = wq_stat(path, &before) && S_ISREG(before.st_mode);
+    if (haveBefore && expected && ![wq_version_for_stat(&before) isEqualToDictionary:expected]) {
+        wq_log(@"clone: target changed before clone: %@", path);
+        return -1;
+    }
+    int in = wq_open(source, O_RDONLY, 0);
+    if (in < 0) {
+        wq_log(@"clone: cannot open source %@: %@", source, wq_errno(errno));
+        return -1;
+    }
+    NSString *parentPath = path.stringByDeletingLastPathComponent;
+    int parent = WQOpenDirectoryNoLinksFlags(parentPath, O_SEARCH);
+    if (parent < 0 && wq_is_denied(errno) && wq_grant(parentPath)) {
+        parent = WQOpenDirectoryNoLinksFlags(parentPath, O_SEARCH);
+    }
+    if (parent < 0) {
+        wq_log(@"clone: cannot open destination folder %@: %@", parentPath, wq_errno(errno));
+        close(in);
+        return -1;
+    }
+    NSString *leaf = path.lastPathComponent;
+    NSString *temp = [@".wq-clone-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    if (fclonefileat(in, parent, temp.fileSystemRepresentation, 0) != 0) {
+        int err = errno;
+        close(in); close(parent);
+        if (err == EXDEV || err == ENOTSUP || err == EOPNOTSUPP || err == EINVAL || err == ENOSYS) {
+            // 这行是「clone 没生效、改走流式拷贝」的唯一证据：构建 11 的
+            // 磁盘写入偏高，需要看它是每文件都出现还是个别路径。
+            wq_log(@"clone: unsupported (%@) for %@; streaming", wq_errno(err), path);
+            return 0;
+        }
+        wq_log(@"clone: fclonefileat failed for %@: %@", path, wq_errno(err));
+        return -1;
+    }
+    int cloned = openat(parent, temp.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat sourceStat = {0}, clonedStat = {0};
+    BOOL ok = fstat(in, &sourceStat) == 0;
+    ok = ok && cloned >= 0 && fstat(cloned, &clonedStat) == 0
+        && S_ISREG(clonedStat.st_mode) && clonedStat.st_size == sourceStat.st_size;
+    if (ok) {
+        // clone 会继承源文件的 UF_IMMUTABLE / UF_APPEND 等标志（冻结的
+        // 素材全带着 UF_IMMUTABLE）。带着这些标志，rename 会被内核以
+        // EPERM 拒绝——这正是还原前快照 1,974 次失败的原因。快照和
+        // 备份都是我们自己的副本，必须可变，这里统一清掉。
+        if (fchflags(cloned, 0) != 0) {
+            wq_log(@"clone: cannot clear flags on %@ (%@); continuing", temp, wq_errno(errno));
+        }
+        // 不再对每个 clone 逐个 fsync：长批量里这是每文件一次落盘事务，
+        // 既慢又会把文件页/事务记到进程头上。clone 本身是 CoW，内容由源文件保证。
+
+    }
+    if (cloned >= 0) close(cloned);
+    if (ok) {
+        if (renameat(parent, temp.fileSystemRepresentation,
+                     parent, leaf.fileSystemRepresentation) != 0) {
+            wq_log(@"clone: rename failed for %@: %@", path, wq_errno(errno));
+            ok = NO;
+        }
+    }
+    if (!ok) unlinkat(parent, temp.fileSystemRepresentation, 0);
+    if (ok && fsync(parent) != 0) {
+        // 目录 fsync 只是崩溃一致性上的锦上添花，失败不影响内容。
+        wq_log(@"clone: parent fsync skipped for %@ (%@)", path, wq_errno(errno));
+    }
+    close(in);
+    close(parent);
+    if (!ok) {
+        wq_log(@"clone: commit failed for %@: %@", path, wq_errno(errno));
+        return -1;
+    }
+    return 1;
+}
+
 // Owner, then group (primary or supplementary), then others: the first class
 // that matches decides, as in the system's own check.
 static BOOL wq_stat_allows(const struct stat *st, mode_t need)
@@ -1889,6 +2018,12 @@ NSData *wq_read_range(NSString *path, unsigned long long offset, NSUInteger leng
 {
     int fd = wq_open(path, O_RDONLY, 0);
     if (fd < 0) { if (errorText) *errorText = wq_errno(errno); return nil; }
+    // 校验/预览读过的数据不要留在页缓存里：清零要逐个读上千个素材，
+    // 缓存会把进程常驻内存推高到 per-process-limit（构建 10 在 1,905
+    // 个文件时被 jetsam 杀，rpages≈4.29 GB）。
+    if (fcntl(fd, F_NOCACHE, 1) != 0) {
+        wq_log(@"read_range: F_NOCACHE failed for %@ (%@)", path, wq_errno(errno));
+    }
     NSMutableData *data = [NSMutableData dataWithLength:length];
     NSUInteger got = 0;
     while (got < length) {
@@ -1901,6 +2036,68 @@ NSData *wq_read_range(NSString *path, unsigned long long offset, NSUInteger leng
     close(fd);
     data.length = got;
     return data;
+}
+
+NSString *wq_md5_of_file(NSString *path, NSString **errorText)
+{
+    if (errorText) *errorText = nil;
+    struct stat st = {0};
+    if (!wq_stat(path, &st)) {
+        if (errorText) *errorText = wq_errno(errno);
+        return nil;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        if (errorText) *errorText = WQLocalized(@"Not a regular file");
+        return nil;
+    }
+    static NSMutableData *buffer;
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        buffer = [NSMutableData dataWithLength:1 << 20];
+        lock = [NSLock new];
+    });
+    int fd = wq_open(path, O_RDONLY, 0);
+    if (fd < 0) {
+        if (errorText) *errorText = wq_errno(errno);
+        return nil;
+    }
+    fcntl(fd, F_NOCACHE, 1);
+    CC_MD5_CTX context;
+    CC_MD5_Init(&context);
+    unsigned long long offset = 0;
+    unsigned long long total = (unsigned long long)st.st_size;
+    BOOL ok = YES;
+    [lock lock];
+    while (offset < total) {
+        NSUInteger want = (NSUInteger)MIN((unsigned long long)(1 << 20), total - offset);
+        // mmap 一块、算完立刻 munmap：映射页不会留在进程里。之前用 pread
+        // 读进缓冲，页被记到进程 footprint，build 23 里 0.5 MB/文件地涨。
+        void *mapped = mmap(NULL, want, PROT_READ, MAP_PRIVATE, fd, (off_t)offset);
+        if (mapped != MAP_FAILED) {
+            CC_MD5_Update(&context, mapped, (CC_LONG)want);
+            munmap(mapped, want);
+            offset += want;
+            continue;
+        }
+        ssize_t n = pread(fd, buffer.mutableBytes, want, (off_t)offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ok = NO;
+            if (errorText) *errorText = wq_errno(errno);
+            break;
+        }
+        CC_MD5_Update(&context, buffer.bytes, (CC_LONG)n);
+        offset += (unsigned long long)n;
+    }
+    [lock unlock];
+    close(fd);
+    if (!ok) return nil;
+    unsigned char digest[CC_MD5_DIGEST_LENGTH];
+    CC_MD5_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return [hex copy];
 }
 
 static BOOL wq_patch_checked(NSString *path, NSDictionary<NSNumber *, NSData *> *runs,
@@ -4539,15 +4736,35 @@ BOOL wq_set_immutable(NSString *path, BOOL immutable, NSString **errorText)
     uint32_t flags = immutable ? (st.st_flags | (uint32_t)UF_IMMUTABLE)
                                : (st.st_flags & ~(uint32_t)UF_IMMUTABLE);
     if (st.st_flags == flags) return YES;
-    if (chflags(path.fileSystemRepresentation, flags) != 0) {
-        int err = errno;
-        wq_log(@"chflags %@ (%@) failed: %@", path, immutable ? @"freeze" : @"unfreeze", wq_errno(err));
-        if (errorText) *errorText = [(immutable ? @"冻结失败：" : @"解冻失败：") stringByAppendingString:wq_errno(err)];
-        errno = err;
-        return NO;
+    if (chflags(path.fileSystemRepresentation, flags) == 0) {
+        wq_log(@"chflags %@ -> %@", path, immutable ? @"frozen" : @"unfrozen");
+        return YES;
     }
-    wq_log(@"chflags %@ -> %@", path, immutable ? @"frozen" : @"unfrozen");
-    return YES;
+    int pathErr = errno;
+    // 路径式 chflags 对「符号链接 / 通过扩展拿到但路径被加固」的目录会
+    // 返回 EPERM（构建 9 的文件夹守护：解冻、冻结都失败）。再走 fd 版本：
+    // 打开真实对象后 fchflags，权限判定落在对象本身而不是路径解析上。
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && wq_is_denied(errno) && wq_grant(path)) {
+        fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    }
+    BOOL viaFD = NO;
+    if (fd >= 0) {
+        viaFD = fchflags(fd, flags) == 0;
+        int fdErr = errno;
+        close(fd);
+        if (viaFD) {
+            wq_log(@"chflags (fd) %@ -> %@", path, immutable ? @"frozen" : @"unfrozen");
+            return YES;
+        }
+        if (!viaFD) pathErr = fdErr;
+    }
+    wq_log(@"chflags %@ (%@) failed: %@ (uid %d mode %o flags 0x%x)", path,
+           immutable ? @"freeze" : @"unfreeze", wq_errno(pathErr),
+           (int)st.st_uid, (unsigned int)st.st_mode, (unsigned int)st.st_flags);
+    if (errorText) *errorText = [(immutable ? @"冻结失败：" : @"解冻失败：") stringByAppendingString:wq_errno(pathErr)];
+    errno = pathErr;
+    return NO;
 }
 
 BOOL wq_is_immutable(NSString *path)

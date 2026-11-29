@@ -19,7 +19,12 @@ struct ContainerInfo: Identifiable, Hashable {
 
     var id: String { bundleID }
     /// 商店分类里带 game 的就是游戏；分类拿不到时按不是游戏算，不误伤。
-    var isGame: Bool { category.lowercased().contains("game") }
+    /// 兼容几种来源：public.app-category.games、iTunesMetadata 的 "Games" /
+    /// genreId 6014、本地化写法「游戏」。
+    var isGame: Bool {
+        let text = category.lowercased()
+        return text.contains("game") || text.contains("6014") || text.contains("游戏")
+    }
 }
 
 enum FileKind {
@@ -412,6 +417,8 @@ struct BackupRecord: Codable, Identifiable, Hashable {
     let source: String
     /// Exact source identity/version captured before backup; nil only for legacy records.
     var sourceVersion: ChannelFileVersion? = nil
+    /// "blob" = 内容寻址备份（localFileName 是 md5）；nil = 旧版一文件一目录。
+    var storageKind: String? = nil
 
     var sizeText: String { Format.bytes(originalSize) }
     var shortMD5: String { String(md5.prefix(8)) }
@@ -477,7 +484,7 @@ struct RecipeStatus {
     let detail: String
 }
 
-struct TargetFile: Identifiable, Hashable {
+struct TargetFile: Identifiable, Hashable, Codable {
     let path: String
     let relativePath: String
     let group: String

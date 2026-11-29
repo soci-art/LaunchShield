@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import UIKit
 import ImageIO
 import AVFoundation
@@ -44,6 +45,35 @@ struct LaunchHackContentEvidence {
     let sourcePath: String
     let urls: [String]
     let hasAdSignals: Bool
+    /// 预先算好的匹配键：URL 路径文件名（编码/解码两种拼写、去扩展名、小写）
+    /// 和 URL 的 MD5。每个数据文件都要跟每条证据比对，以前是每个文件把
+    /// 每条 URL 重新 URLComponents 解析 + 算一遍 MD5，百万级操作；现在
+    /// 每条证据只算一次，文件侧只做集合查询。
+    let nameStems: Set<String>
+    let digests: Set<String>
+
+    init(sourcePath: String, urls: [String], hasAdSignals: Bool) {
+        self.sourcePath = sourcePath
+        self.urls = urls
+        self.hasAdSignals = hasAdSignals
+        var stems = Set<String>()
+        var hashes = Set<String>()
+        for url in urls {
+            if let component = URLComponents(string: url),
+               let last = component.percentEncodedPath.split(separator: "/").last {
+                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
+                stems.insert(encodedName)
+                if let decoded = encodedName.removingPercentEncoding {
+                    stems.insert(decoded.lowercased())
+                }
+            }
+            for digest in LocalADBlockRule.digests(for: url) {
+                hashes.insert(digest)
+            }
+        }
+        self.nameStems = stems
+        self.digests = hashes
+    }
 }
 
 /// 配置内容分析与证据 URL 脱敏（去掉 query 与 fragment，避免 token、
@@ -102,18 +132,11 @@ enum LaunchHackContentAnalyzer {
         guard !name.isEmpty else { return [] }
 
         var reasons: [String] = []
-        for url in evidence.urls {
-            if let component = URLComponents(string: url),
-               let last = component.percentEncodedPath.split(separator: "/").last {
-                let encodedName = (String(last) as NSString).deletingPathExtension.lowercased()
-                let decodedName = encodedName.removingPercentEncoding?.lowercased() ?? encodedName
-                if name == encodedName || name == decodedName {
-                    reasons.append("本地文件名与配置 URL 路径文件名一致")
-                }
-            }
-            if LocalADBlockRule.digests(for: url).contains(name) {
-                reasons.append("本地文件名与配置 URL 的 MD5 对应")
-            }
+        if evidence.nameStems.contains(name) {
+            reasons.append("本地文件名与配置 URL 路径文件名一致")
+        }
+        if evidence.digests.contains(name) {
+            reasons.append("本地文件名与配置 URL 的 MD5 对应")
         }
         return Array(Set(reasons)).sorted()
     }
@@ -229,6 +252,68 @@ final class AppState: ObservableObject {
     func addToWhitelist(_ container: ContainerInfo) {
         addWhitelistBundleID(container.bundleID, displayName: container.name)
     }
+
+    /// 已识别的主应用里的游戏（不算共享组、系统应用和自己）。
+    /// 游戏一直是「勾选处理除外」的口径，跳过游戏就是整批加白名单。
+    var recognizedGameApps: [ContainerInfo] {
+        containers.filter {
+            !$0.isGroup && $0.bundleID != Self.ownBundleID &&
+            !Self.isSystemApp($0) && Self.isMainApp($0) && $0.isGame
+        }
+    }
+
+    /// 还没在白名单里的游戏。
+    var skippableGameApps: [ContainerInfo] {
+        recognizedGameApps.filter { !isWhitelisted($0.bundleID) }
+    }
+
+    /// 已识别的游戏是不是全部已跳过（按钮在「跳过」和「取消跳过」之间切换）。
+    var allGamesSkipped: Bool {
+        let games = recognizedGameApps
+        return !games.isEmpty && games.allSatisfy { isWhitelisted($0.bundleID) }
+    }
+
+    /// 一键把全部游戏加进排除白名单：不扫描、不清零、不守护。
+    /// 返回这次新加的数量。
+    @discardableResult
+    func skipAllGames() -> Int {
+        let games = skippableGameApps
+        guard !games.isEmpty else { return 0 }
+        for game in games {
+            appWhitelist[game.bundleID.lowercased()] = game.name
+        }
+        UserDefaults.standard.set(appWhitelist, forKey: "ls.appWhitelist")
+        let keys = Set(games.map { $0.bundleID.lowercased() })
+        checkedIDs = Set(checkedIDs.filter { !keys.contains($0.lowercased()) })
+        scanTargets.removeAll { keys.contains($0.bundleID.lowercased()) }
+        launchHackFindings.removeAll { game in
+            guard let id = game.bundleID?.lowercased() else { return false }
+            return keys.contains(id)
+        }
+        persistLaunchHackFindings()
+        launchHackMarks.removeAll { mark in
+            guard let id = mark.bundleID?.lowercased() else { return false }
+            return keys.contains(id)
+        }
+        persistLaunchHackMarks()
+        candidates.removeAll { keys.contains($0.bundleID.lowercased()) }
+        selectedCandidatePaths = Set(selectedCandidatePaths.filter { path in
+            candidates.contains { $0.id == path }
+        })
+        lastRecognition.removeAll { keys.contains($0.bundleID.lowercased()) }
+        log("已一键跳过 \(games.count) 个游戏（加入排除白名单）", .notice)
+        return games.count
+    }
+
+    /// 取消「跳过全部游戏」：只把游戏从白名单里拿掉，别的白名单应用不动。
+    func unskipAllGames() {
+        let keys = Set(recognizedGameApps.map { $0.bundleID.lowercased() })
+        let removed = keys.filter { appWhitelist[$0] != nil }
+        guard !removed.isEmpty else { return }
+        for key in removed { appWhitelist.removeValue(forKey: key) }
+        UserDefaults.standard.set(appWhitelist, forKey: "ls.appWhitelist")
+        log("已取消跳过 \(removed.count) 个游戏，恢复按普通应用处理", .notice)
+    }
     @discardableResult
     func addWhitelistBundleID(_ rawID: String, displayName: String? = nil) -> Bool {
         let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -293,6 +378,60 @@ final class AppState: ObservableObject {
     @Published var directoryGuards: [DirectoryGuard] = []
     @Published var backups: [BackupRecord] = []
     @Published var scanTargets: [TargetFile] = []
+
+    // MARK: - 未完成扫描落盘（重开 App 不用重新扫描）
+
+    private var pendingScanURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("LaunchShield", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("pending-scan.json")
+    }
+
+    struct PendingScanSnapshot: Codable {
+        let savedAt: Date
+        let targets: [TargetFile]
+    }
+
+    /// 恢复出来的待清除数量；>0 时主页显示「继续上次去除」。
+    @Published var restoredPendingCount = 0
+
+    /// 把当前待清除清单落盘：扫描完成、内存闸门暂停、进后台时都存一份，
+    /// 重开 App 直接接着清，不用重新扫描。
+    func persistPendingScan() {
+        guard !scanTargets.isEmpty else {
+            try? FileManager.default.removeItem(at: pendingScanURL)
+            return
+        }
+        let snapshot = PendingScanSnapshot(savedAt: Date(), targets: scanTargets)
+        guard let data = try? JSONEncoder().encode(snapshot) else {
+            log("待清除清单编码失败，重开 App 后需要重新扫描", .warning)
+            return
+        }
+        do {
+            try data.write(to: pendingScanURL, options: .atomic)
+        } catch {
+            log("待清除清单保存失败：\(error.localizedDescription)", .warning)
+        }
+    }
+
+    private func loadPendingScan() {
+        guard let data = try? Data(contentsOf: pendingScanURL) else { return }
+        guard let snapshot = try? JSONDecoder().decode(PendingScanSnapshot.self, from: data),
+              !snapshot.targets.isEmpty else {
+            log("上次的待清除清单无法读取（格式或版本变化），已忽略", .warning)
+            return
+        }
+        scanTargets = snapshot.targets
+        restoredPendingCount = snapshot.targets.count
+        log("已恢复上次未完成的扫描：\(snapshot.targets.count) 个待清除文件，点「继续去除」即可，不用重新扫描", .notice)
+    }
+
+    func discardPendingScan() {
+        try? FileManager.default.removeItem(at: pendingScanURL)
+        restoredPendingCount = 0
+    }
     /// 第 95 条：路径模板命中的文件，单独收着待用户确认；确认前不进
     /// 待处理清单、不参与自动清理和守护巡查。第 97 条的结构指纹命中
     /// （viaFingerprint）、第 98 条的穿山甲索引命中（viaIndex）也并进
@@ -431,6 +570,7 @@ final class AppState: ObservableObject {
                 self.fullScanProgress = (done: done, total: total)
             }
         }
+        loadPendingScan()
     }
 
     /// 用户在全盘扫描确认卡上点了开始/先不：把答复递给底层等着的那条线。
@@ -773,6 +913,49 @@ final class AppState: ObservableObject {
 
     private var foregroundRecurrenceTimer: Timer?
 
+    /// 容器刷新单飞：同一时刻只跑一份枚举，后到的 completion 挂上去。
+    private let containerRefreshLock = NSLock()
+    private var containerRefreshInFlight = false
+    private var containerRefreshWaiters: [() -> Void] = []
+
+    /// LaunchHack 这类长任务在跑时置真，前台 5 秒复查先让路，
+    /// 免得和扫描抢文件通道（真机上两件事撞一起，扫描会慢 10% 左右）。
+    var backgroundWorkActive = false
+
+    /// 长任务（批量还原/清零）的前台保护：关掉自动锁屏，并向系统要一点
+    /// 后台时间；到期就在文件/批次边界停下，不硬撑到被 RunningBoard 以
+    /// 0xDEAD10CC（挂起时仍持有容器锁）杀掉。
+    private var longOperationTask: UIBackgroundTaskIdentifier = .invalid
+    private var longOperationExpired = false
+
+    private func beginLongOperation(_ name: String) {
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = true }
+        longOperationExpired = false
+        guard longOperationTask == .invalid else { return }
+        longOperationTask = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            guard let self else { return }
+            self.longOperationExpired = true
+            self.log("系统要收回后台时间：\(name) 会在当前文件后停下，回来再继续", .warning)
+        }
+    }
+
+    private func endLongOperation() {
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+        if longOperationTask != .invalid {
+            UIApplication.shared.endBackgroundTask(longOperationTask)
+            longOperationTask = .invalid
+        }
+        longOperationExpired = false
+    }
+
+    /// 进后台且没有任务在跑时放掉容器租约——这是 0xDEAD10CC 的直接触发点。
+    func releaseContainerLeasesIfIdle() {
+        guard !isBusy else { return }
+        channel.releaseContainerLeases()
+        channel.releaseGrants()
+        log("已释放容器租约与沙盒句柄（进后台、没有任务在跑）", .info)
+    }
+
     /// App 在前台时启动：先静默复查一次，之后每 5 秒复查
     /// 一次已冻结文件的状态，哪个文件又变大了，复发计数和
     /// 主页「一键冻结已复发」按钮立刻跟着变，不用重扫、
@@ -781,7 +964,7 @@ final class AppState: ObservableObject {
         stopForegroundRecurrenceMonitor()
         checkRecipes(silent: true)
         let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            guard let self, !self.isBusy else { return }
+            guard let self, !self.isBusy, !self.backgroundWorkActive else { return }
             self.checkRecipes(silent: true)
         }
         foregroundRecurrenceTimer = timer
@@ -1262,6 +1445,7 @@ final class AppState: ObservableObject {
         let targetCount = scanTargets.count + templateTargets.count
         let markCount = launchHackMarks.count
         scanTargets.removeAll()
+        discardPendingScan()
         templateTargets.removeAll()
         launchHackMarks.removeAll()
         persistLaunchHackMarks()
@@ -1277,15 +1461,26 @@ final class AppState: ObservableObject {
 
     // MARK: - Containers and target
 
-    func refreshContainers(completion: (() -> Void)? = nil) {
+    func refreshContainers(force: Bool = false, completion: (() -> Void)? = nil) {
         guard channel.isAvailable else {
             containers = []
             completion?()
             return
         }
+        // 单飞：启动时可能有两处同时要刷新，以前是两份全盘枚举并发跑，
+        // 各花两分钟还互相抢 I/O；后来的请求挂到这一次的结果上。
+        containerRefreshLock.lock()
+        if containerRefreshInFlight {
+            if let completion { containerRefreshWaiters.append(completion) }
+            containerRefreshLock.unlock()
+            return
+        }
+        containerRefreshInFlight = true
+        containerRefreshLock.unlock()
+
         log("诊断[容器] 开始刷新：route=\(channel.routeName)，detail=\(channel.routeDetail)")
         work.async {
-            let all = self.channel.containers()
+            let all = self.channel.containers(force: force)
             // 把自己从容器列表里拿掉：选择应用、一键勾选、扫描、找广告、
             // 文件工具、守护补扫的范围全从这份列表来，一处排除处处生效。
             let list = all.filter { $0.bundleID != AppState.ownBundleID }
@@ -1295,6 +1490,7 @@ final class AppState: ObservableObject {
             let groups = self.channel.groupContainers()
             DispatchQueue.main.async {
                 self.containers = list
+                self.applyStoreGenres()
                 self.groupContainers = groups
                 self.didLoadContainers = true
                 self.log("诊断[容器] 刷新完成：应用容器 \(list.count) 个，共享组容器 \(groups.count) 个")
@@ -1304,7 +1500,13 @@ final class AppState: ObservableObject {
                 }
                 // 容器到位后，把重启恢复的 LaunchHack 结果补进素材清单。
                 self.refreshLaunchHackTargets()
+                self.containerRefreshLock.lock()
+                self.containerRefreshInFlight = false
+                let waiters = self.containerRefreshWaiters
+                self.containerRefreshWaiters = []
+                self.containerRefreshLock.unlock()
                 completion?()
+                for waiter in waiters { waiter() }
             }
         }
     }
@@ -1341,7 +1543,8 @@ final class AppState: ObservableObject {
                     cached += 1
                     shownFromCache.insert(info.bundleID)
                 }
-                if self.iconProvider.iconNeedsFetch(bundleID: info.bundleID) {
+                if self.iconProvider.iconNeedsFetch(bundleID: info.bundleID)
+                    || self.iconProvider.genreNeedsFetch(bundleID: info.bundleID) {
                     pending.append(info)
                 }
             }
@@ -1364,6 +1567,61 @@ final class AppState: ObservableObject {
                 // 第 91 条：只留一行汇总；没找到的名单不再整串写进
                 // 日志（哪个没图标看列表里的占位图样就知道）。
                 self.log("应用图标：\(targets.count) 个应用，读到 \(cached + newFetched) 个（缓存 \(cached)、新取 \(newFetched)、过期刷新 \(refreshed)），没找到 \(missing.count) 个", .info)
+            }
+            DispatchQueue.main.async {
+                self.applyStoreGenres()
+                let games = self.containers.filter { $0.isGame && !Self.isSystemApp($0) }.count
+                self.log("应用分类：识别到 \(games) 个游戏", .info)
+            }
+        }
+    }
+
+    /// 把商店目录拿到的分类并进容器列表。图标查询本来就按 Bundle ID
+    /// 批量查商店，同一次返回里的 primaryGenreName 直接拿来判游戏；
+    /// LaunchServices 已有分类的保持原样，不覆盖。
+    /// 当前进程占用明细（phys_footprint 与 jetsam 口径接近），
+    /// 崩溃排查用。压缩/内部页 + 沙盒句柄数能区分是堆、页缓存还是句柄。
+    /// 内存闸门：按设备物理内存给上限（约 35%），最多 2.2 GB、最少 900 MB。
+    /// 几千个文件的设备和大容量设备用同一条规则，不会在 4 GB 机型上冲过头。
+    var memoryGuardMB: Int {
+        let physicalMB = Int(ProcessInfo.processInfo.physicalMemory / 1024 / 1024)
+        return min(2200, max(900, Int(Double(physicalMB) * 0.35)))
+    }
+
+    /// 只要数字，用于内存闸门。
+    func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Int(info.phys_footprint / 1024 / 1024)
+    }
+
+    func residentMB() -> String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return "?" }
+        let page = UInt64(vm_page_size)
+        let footprint = Int(info.phys_footprint / 1024 / 1024)
+        let compressed = Int(UInt64(info.compressed) * page / 1024 / 1024)
+        let internalMB = Int(UInt64(info.internal) * page / 1024 / 1024)
+        return "\(footprint) MB（压缩 \(compressed)、内部 \(internalMB)、句柄 \(channel.grantCount)）"
+    }
+
+    func applyStoreGenres() {
+        guard !containers.isEmpty else { return }
+        for index in containers.indices where containers[index].category.isEmpty {
+            if let genre = iconProvider.genre(for: containers[index].bundleID), !genre.isEmpty {
+                containers[index].category = genre
             }
         }
     }
@@ -1703,6 +1961,22 @@ final class AppState: ObservableObject {
 
     /// 一键勾选：把用户安装的应用全勾上（游戏除外，系统应用不算）；
     /// 已经全勾上时再点一次就是全部取消。
+    /// 手动勾选：在应用列表里逐个勾上/取消（可勾多个）。
+    /// 勾选集合一变，上一轮的扫描结果就作废——和一键勾选同口径，
+    /// 免得拿旧名单去清新集合。
+    func toggleChecked(_ bundleID: String) {
+        if checkedIDs.contains(bundleID) {
+            checkedIDs.remove(bundleID)
+        } else {
+            checkedIDs.insert(bundleID)
+        }
+        beforeSnapshots = [:]
+        afterSnapshots = [:]
+        candidates = []
+        selectedCandidatePaths = []
+        scanTargets = []
+    }
+
     func toggleCheckAllUserApps() {
         guard requireChannel() else { return }
         if containers.isEmpty {
@@ -1951,6 +2225,7 @@ final class AppState: ObservableObject {
                     self.log("另有模板/指纹/索引命中 \(allTemplateTargets.count) 个文件：可能认错，已单独列出，确认后才会处理", .notice)
                 }
                 self.log("扫描完成，共 \(allTargets.count) 个素材文件", .success)
+                self.persistPendingScan()
                 completion?()
             }
         }
@@ -2051,6 +2326,7 @@ final class AppState: ObservableObject {
         workProgress = WorkProgress(label: "去除中", done: 0,
                                     total: targets.count, detail: nil)
         log("开始清零：\(targets.count) 个文件，逐个先备份再截断", .notice)
+        beginLongOperation("批量清零")
 
         work.async {
             self.reportWorkProgress(label: "去除中", done: 0, total: targets.count)
@@ -2062,6 +2338,8 @@ final class AppState: ObservableObject {
             var freezePace = 0
             var newBackups: [BackupRecord] = []
             var newRecipes: [Recipe] = []
+            var paused = false
+            var lastMemorySampleMB = 0
             // 同一个文件在这次清零里要被问三次「它落在哪个容器」（备份、
             // 冻文件夹、建文件夹守护），每次都重算一遍容器比对没有意义。
             // 按路径记一次，后面直接查。
@@ -2079,7 +2357,39 @@ final class AppState: ObservableObject {
             var timeTruncate = 0.0
 
             for (index, targetFile) in targets.enumerated() {
+                if self.longOperationExpired { paused = true; break }
+                // 每 100 个放掉一批容器租约，长批量不会拖着租约被系统杀。
+                if index > 0, index % 50 == 0 {
+                    self.channel.releaseContainerLeases()
+                    self.channel.releaseGrants()
+                    if WriteBudget.exhausted {
+                        paused = true
+                        self.log("今天的写入额度已用完：清零停在文件边界，下次继续", .warning)
+                        break
+                    }
+                }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
+                if index > 0, index % 50 == 0 {
+                    // 长批量里 malloc 释放的页不会自动还给系统，footprint 会随
+                    // 文件数线性涨；每 50 个把闲置页交还，内存只跟活跃对象有关，
+                    // 上万个文件也不会撞单进程上限。
+                    let beforeMB = self.footprintMB()
+                    _ = malloc_zone_pressure_relief(nil, 0)
+                    let afterMB = self.footprintMB()
+                    let delta = max(0, afterMB - lastMemorySampleMB)
+                    lastMemorySampleMB = afterMB
+                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/50，交还 \(max(0, beforeMB - afterMB)) MB", .info)
+                    if self.footprintMB() >= self.memoryGuardMB {
+                        paused = true
+                        self.persistPendingScan()
+                        // 不断进程也要让主页立刻出现「继续去除」：暂停后
+                        // 用户看到的第一颗按钮仍是「开始扫描」，就会再扫一遍，
+                        // 这正是之前反复重扫的直接原因。
+                        self.restoredPendingCount = self.scanTargets.count
+                        self.log("内存接近单进程上限：已停下并保留待清除清单（\(self.scanTargets.count) 个），点「继续去除」即可，不用重新扫描", .warning)
+                        break
+                    }
+                }
                 // 数据库文件被所属应用常驻锁着：写尝试必然失败，还会把
                 // 界面弄出双份（构建 43 定案），直接跳过——不备份、
                 // 不清零、不冻结，也不再反复往备份里堆。
@@ -2089,6 +2399,9 @@ final class AppState: ObservableObject {
                     continue
                 }
                 let wasImmutable = self.channel.isImmutable(targetFile.path)
+                // 出错时把阶段带进日志：同一个「清不动」可能是备份、登记、
+                // 解冻、写前复查或截断任何一步，不标出来只能猜。
+                var stage = "检查"
                 do {
                     let current = try self.channel.inspectItem(at: targetFile.path)
                     guard let current, !current.isDirectory, !current.isSymlink else {
@@ -2106,15 +2419,26 @@ final class AppState: ObservableObject {
                         // 这个文件生根在哪个容器：应用自己的，或某个共享组。
                         // 备份和配方都记准这个根，之后定位才不会找错地方。
                         let located = location(of: targetFile, ownerID: ownerID)
+                        stage = "备份"
+                        let memSample = index % 50 == 0
+                        let memBeforeBackup = memSample ? self.footprintMB() : 0
                         let backupStarted = Date().timeIntervalSince1970
-                        let record = try self.backupManager.backup(path: targetFile.path,
-                                                                   relativePath: targetFile.relativePath,
-                                                                   bundleID: ownerID,
-                                                                   appName: ownerName,
-                                                                   source: targetFile.group,
-                                                                   groupID: located.groupID,
-                                                                   channel: self.channel)
+                        // 单个文件的工作包在自己的 autorelease pool 里：
+                        // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
+                        // 前池子不排空，Foundation 桥接对象会按文件累积。
+                        let record = try autoreleasepool {
+                            try self.backupManager.backup(path: targetFile.path,
+                                                          relativePath: targetFile.relativePath,
+                                                          bundleID: ownerID,
+                                                          appName: ownerName,
+                                                          source: targetFile.group,
+                                                          groupID: located.groupID,
+                                                          channel: self.channel)
+                        }
+                        stage = "登记"
+                        let memAfterBackup = memSample ? self.footprintMB() : 0
                         try self.store.registerBackup(record)
+                        let memAfterRegister = memSample ? self.footprintMB() : 0
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
                         newBackups.append(record)
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
@@ -2126,9 +2450,11 @@ final class AppState: ObservableObject {
                             throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
                         }
                         if wasImmutable {
+                            stage = "解冻"
                             try self.channel.setImmutable(targetFile.path, false)
                             self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
                         }
+                        stage = "写前复查"
                         guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
                               !preWriteItem.isDirectory, !preWriteItem.isSymlink,
                               preWriteItem.size == record.originalSize else {
@@ -2136,9 +2462,14 @@ final class AppState: ObservableObject {
                         }
                         // truncate(_:matching:expectedMD5:) 在真正写入前会再核对
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
+                        stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
                         try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
+                        if memSample {
+                            let memAfterTruncate = self.footprintMB()
+                            self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
+                        }
                         done += 1
                         self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
@@ -2199,8 +2530,8 @@ final class AppState: ObservableObject {
                         catch { self.log("恢复原冻结状态失败：\(targetFile.relativePath)：\(error.localizedDescription)", .warning) }
                     }
                     // 一个文件清不动就跳过它，其余照清，最后在总结里汇总。
-                    failures.append("\(targetFile.relativePath)：\(error.localizedDescription)")
-                    self.log("跳过这个文件（清不动）：\(targetFile.relativePath)：\(error.localizedDescription)", .warning)
+                    failures.append("\(targetFile.relativePath)：\(stage)：\(error.localizedDescription)")
+                    self.log("跳过这个文件（清不动）：\(targetFile.relativePath)：\(stage)：\(error.localizedDescription)", .warning)
                 }
             }
 
@@ -2287,7 +2618,11 @@ final class AppState: ObservableObject {
                     self.log("文件已清零，但守护配方未能保存到本机；重启后可能无法自动复查", .warning)
                 }
 
-                self.log("清零完成：\(done) 个文件已截断为 0 字节", .success)
+                if paused {
+                    self.log("已暂停：已清掉 \(done) 个文件，待清除清单已保留", .warning)
+                } else {
+                    self.log("清零完成：\(done) 个文件已截断为 0 字节", .success)
+                }
                 let clearElapsed = Date().timeIntervalSince1970 - clearStartedAt
                 let paceSeconds = Double(freezePace / 10) * 0.06
                 let otherSeconds = max(0, clearElapsed - timeBackup - timeTruncate)
@@ -2320,13 +2655,24 @@ final class AppState: ObservableObject {
                     self.log("有 \(failures.count) 个文件清不动、已跳过：\(failures.joined(separator: "；"))", .warning)
                     completionText = "去除完成：\(done) 个文件已清掉。另有 \(failures.count) 个文件清不动、已经跳过（多半是正被应用占用着），详情看日志。" + dbNote
                 }
-                if let onlyGroup {
-                    self.scanTargets.removeAll { $0.group == onlyGroup }
-                } else {
-                    self.scanTargets = []
+                // 暂停时清单必须留着：同一次进程内点「继续去除」直接接着清，
+                // 重开 App 也能从落盘文件恢复。之前这里无条件清空/删文件，
+                // 所以每次暂停后都只能重新扫描。
+                if !paused {
+                    if let onlyGroup {
+                        self.scanTargets.removeAll { $0.group == onlyGroup }
+                    } else {
+                        self.scanTargets = []
+                    }
+                    self.discardPendingScan()
                 }
                 self.checkRecipes(silent: true)
-                self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
+                self.endLongOperation()
+                if paused {
+                    self.presentCompletionAlert("已暂停：内存接近单进程上限、系统收回后台时间或用完了写入额度，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                } else {
+                    self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
+                }
             }
         }
     }
@@ -2340,7 +2686,7 @@ final class AppState: ObservableObject {
             alertText = "还没有备份可以还原。"
             return
         }
-        performRestore(records)
+        performRestore(records, resumable: true)
     }
 
     /// 批量还原选中的备份：只还原选中里属于「原件」的那几份
@@ -2362,7 +2708,7 @@ final class AppState: ObservableObject {
         error.localizedDescription.contains("原来的位置已经不存在")
     }
 
-    private func performRestore(_ records: [BackupRecord]) {
+    private func performRestore(_ records: [BackupRecord], resumable: Bool = false) {
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         let records = records.filter { !isWhitelisted($0.bundleID) }
         guard !records.isEmpty else {
@@ -2370,6 +2716,7 @@ final class AppState: ObservableObject {
             return
         }
         isBusy = true
+        beginLongOperation("批量还原")
         busyText = "正在还原 \(records.count) 个文件…"
         workProgress = WorkProgress(label: "正在还原备份", done: 0, total: records.count, detail: nil)
         log("开始还原：\(records.count) 个备份，逐个写回并核对 MD5", .notice)
@@ -2379,6 +2726,15 @@ final class AppState: ObservableObject {
             var failures: [String] = []
             var goneFiles: [String] = []
             var skippedDB = 0
+            var paused = false
+            // 分批续跑：上次还原到一半被系统杀掉时，游标还留着；这次从
+            // 下一条接着来，不用把几千个备份从头再写一遍。
+            var startIndex = 0
+            if resumable, let saved = UserDefaults.standard.string(forKey: "ls.restoreCursorID"),
+               let idx = records.firstIndex(where: { $0.id.uuidString == saved }), idx + 1 < records.count {
+                startIndex = idx + 1
+                self.log("接着上次的进度还原：从第 \(startIndex + 1) / \(records.count) 个继续", .notice)
+            }
             // 文件夹冻着的话先解开，还原才算全套撤销；共享组也按记录里的 groupID 定位。
             let roots = Set(records.compactMap { self.channel.rootPath(bundleID: $0.bundleID, groupID: $0.groupID) })
             for root in roots {
@@ -2396,8 +2752,31 @@ final class AppState: ObservableObject {
                     }
                 }
             }
-            var processed = 0
-            for record in records {
+            var processed = startIndex
+            for record in records[startIndex...] {
+                if self.longOperationExpired { paused = true; break }
+                // 每 40 个一批：放掉容器租约。挂起时不会拖着几十个 MCM
+                // 租约被杀，重启后也能接着跑。
+                if processed > startIndex, processed % 40 == 0 {
+                    self.channel.releaseContainerLeases()
+                    self.channel.releaseGrants()
+                    if processed % 200 == 0 {
+                        let beforeMB = self.footprintMB()
+                        _ = malloc_zone_pressure_relief(nil, 0)
+                        let afterMB = self.footprintMB()
+                        self.log("还原检查点：\(processed)/\(records.count)，\(self.residentMB())，交还 \(max(0, beforeMB - afterMB)) MB", .info)
+                        if self.footprintMB() >= self.memoryGuardMB {
+                            paused = true
+                            self.log("内存接近单进程上限：先停下，重新打开 App 后再点还原（游标已保存）", .warning)
+                            break
+                        }
+                    }
+                    if WriteBudget.exhausted {
+                        paused = true
+                        self.log("今天的写入额度已用完：还原停在文件边界，下次继续", .warning)
+                        break
+                    }
+                }
                 let fileName = (record.relativePath as NSString).lastPathComponent
                 DispatchQueue.main.async {
                     self.workProgress = WorkProgress(label: "正在还原备份", done: processed,
@@ -2414,7 +2793,9 @@ final class AppState: ObservableObject {
                     guard let root = self.channel.rootPath(bundleID: record.bundleID, groupID: record.groupID) else {
                         throw ChannelFailure("找不到 \(record.appName) 的数据容器")
                     }
-                    _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                    _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                     restored += 1
                     self.log("已还原并核对 MD5：\(record.relativePath)", .success)
                 } catch {
@@ -2427,8 +2808,13 @@ final class AppState: ObservableObject {
                     }
                 }
                 processed += 1
+                if processed % 40 == 0 {
+                    UserDefaults.standard.set(record.id.uuidString, forKey: "ls.restoreCursorID")
+                }
             }
             DispatchQueue.main.async {
+                self.endLongOperation()
+                if !paused { UserDefaults.standard.removeObject(forKey: "ls.restoreCursorID") }
                 self.isBusy = false
                 self.busyText = ""
                 self.workProgress = nil
@@ -2450,7 +2836,11 @@ final class AppState: ObservableObject {
                     completionText = textParts.joined(separator: "；") + "。" + dbNote
                 }
                 self.checkRecipes(silent: true)
-                self.presentCompletionAlert(completionText)
+                if paused {
+                    self.presentCompletionAlert("已暂停：系统收回了后台时间或写满了当天的写入额度，已还原 \(restored) 个。回到前台后再点「还原全部」，会接着上次的进度继续。")
+                } else {
+                    self.presentCompletionAlert(completionText)
+                }
             }
         }
     }
@@ -2495,7 +2885,9 @@ final class AppState: ObservableObject {
         poller.resume()
         work.async {
             do {
-                _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                 poller.cancel()
                 DispatchQueue.main.async {
                     self.isBusy = false
@@ -2591,7 +2983,9 @@ final class AppState: ObservableObject {
                     self.log("数据库备份还原不了、直接删除：\(original.relativePath)", .info)
                 } else if let root = self.channel.rootPath(bundleID: original.bundleID, groupID: original.groupID) {
                     do {
-                        _ = try self.backupManager.restore(original, container: root, channel: self.channel)
+                        _ = try autoreleasepool {
+                            try self.backupManager.restore(original, container: root, channel: self.channel)
+                        }
                         restoredFiles += 1
                         deletableIDs.formUnion(sorted.map { $0.id })
                         self.log("已先恢复：\(original.relativePath)，这份备份可以删了", .success)
@@ -2623,6 +3017,7 @@ final class AppState: ObservableObject {
                     let previous = self.store.file.backups
                     self.store.file.backups.removeAll { deletableIDs.contains($0.id) }
                     if self.store.save() {
+                        self.store.collectGarbageBlobs()
                         var failedDirs = 0
                         for record in toDelete {
                             do {
@@ -3702,7 +4097,9 @@ final class AppState: ObservableObject {
                     if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                       relativePath: recipe.relativePath,
                                                                       groupID: recipe.groupID) {
-                        _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                        _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                     } else if try self.channel.inspectItem(at: full) == nil {
                         try self.channel.write(full, data: Data())
                     }
@@ -3738,7 +4135,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
@@ -3818,7 +4217,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
@@ -4059,7 +4460,9 @@ final class AppState: ObservableObject {
                         if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
                                                                            relativePath: recipe.relativePath,
                                                                            groupID: recipe.groupID) {
-                            _ = try self.backupManager.restore(record, container: root, channel: self.channel)
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
                         } else if try self.channel.inspectItem(at: full) == nil {
                             try self.channel.write(full, data: Data())
                         }
@@ -4132,6 +4535,162 @@ final class AppState: ObservableObject {
                 self.alertText = failures == 0
                     ? "已结束 \(name) 的守护：文件与文件夹已解冻；占位资源已尝试恢复。"
                     : "结束守护部分完成：\(completed.count) 个条目已处理，仍有 \(failures) 项失败或索引未保存。请查看日志。"
+                self.checkRecipes(silent: true)
+            }
+        }
+    }
+
+    /// 一键结束全部守护（已守护应用页顶部）：所有应用的条目一次全
+    /// 移除，口径和按应用结束守护完全一致——冻结的文件默认解冻、
+    /// 占位文件夹删掉、广告文件夹也一并解冻、文件夹守护记录一并
+    /// 摘除；某个应用有条目没摘干净，它容器里的广告目录保留冻结。
+    /// 白名单应用整批跳过，它的条目和冻结都不动。
+    func endGuardAll() {
+        guard requireChannel() else { return }
+        let whitelistedApps = Set(recipes.filter { isWhitelisted($0.bundleID) }.map { $0.bundleID.lowercased() })
+        let targets = recipes.filter { !isWhitelisted($0.bundleID) }
+        if targets.isEmpty {
+            // 只有文件夹守护、没有文件条目的应用也算在内。
+            let allGuards = directoryGuards.filter { !isWhitelisted($0.bundleID) }
+            guard !allGuards.isEmpty else {
+                alertText = "没有在守护的条目。"
+                return
+            }
+            removeDirectoryGuards(allGuards) { [weak self] failed in
+                if failed.isEmpty {
+                    self?.alertText = "已结束全部守护：文件夹已解冻，今后不再巡查。"
+                }
+            }
+            return
+        }
+        guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
+        isBusy = true
+        busyText = "正在结束全部守护…"
+        workProgress = WorkProgress(label: "正在结束全部守护", done: 0,
+                                    total: targets.count, detail: nil)
+        work.async {
+            var completed = Set<UUID>()
+            var unfrozen = 0, dirs = 0, failures = 0
+            var rootsByApp: [String: Set<String>] = [:]
+            var incompleteRoots = Set<String>()
+            var appTotals: [String: Int] = [:]
+            var appCompleted: [String: Int] = [:]
+            for recipe in targets {
+                appTotals[recipe.bundleID.lowercased(), default: 0] += 1
+            }
+            for recipe in targets {
+                let appKey = recipe.bundleID.lowercased()
+                var targetPath: String?
+                var wasImmutable = false
+                var recipeRoot: String?
+                do {
+                    guard RecipeEngine.isSafeRelativePath(recipe.relativePath) else {
+                        throw ChannelFailure("守护记录中的相对路径不安全")
+                    }
+                    guard let root = self.channel.rootPath(bundleID: recipe.bundleID, groupID: recipe.groupID) else {
+                        throw ChannelFailure("找不到对应容器")
+                    }
+                    recipeRoot = root
+                    rootsByApp[appKey, default: []].insert(root)
+                    let full = RecipeEngine.fullPath(recipe, container: root)
+                    targetPath = full
+                    if let item = try self.channel.inspectItem(at: full), item.isSymlink {
+                        throw ChannelFailure("目标是符号链接，拒绝结束守护")
+                    }
+                    wasImmutable = self.channel.isImmutable(full)
+                    if wasImmutable {
+                        try self.channel.setImmutable(full, false)
+                        guard !self.channel.isImmutable(full) else { throw ChannelFailure("文件解冻状态未能确认") }
+                        unfrozen += 1
+                    }
+                    if recipe.placeholder {
+                        if let item = try self.channel.inspectItem(at: full) {
+                            guard item.isDirectory && !item.isSymlink else { throw ChannelFailure("占位目标已不是普通文件夹") }
+                            let children = try self.channel.children(of: full)
+                            guard children.isEmpty else { throw ChannelFailure("占位文件夹非空，无法结束此条守护") }
+                            try self.channel.delete(full)
+                        }
+                        if let record = self.backupManager.originalBackup(bundleID: recipe.bundleID,
+                                                                           relativePath: recipe.relativePath,
+                                                                           groupID: recipe.groupID) {
+                            _ = try autoreleasepool {
+                            try self.backupManager.restore(record, container: root, channel: self.channel)
+                        }
+                        } else if try self.channel.inspectItem(at: full) == nil {
+                            try self.channel.write(full, data: Data())
+                        }
+                    }
+                    completed.insert(recipe.id)
+                    appCompleted[appKey, default: 0] += 1
+                    self.reportWorkProgress(label: "正在结束全部守护",
+                                            done: completed.count + failures, total: targets.count)
+                } catch {
+                    if let recipeRoot { incompleteRoots.insert(recipeRoot) }
+                    if recipe.placeholder, let targetPath,
+                       (try? self.channel.inspectItem(at: targetPath)) == nil {
+                        try? self.channel.createDirectory(targetPath)
+                    }
+                    if wasImmutable, let targetPath,
+                       let current = self.channel.item(at: targetPath),
+                       !current.isDirectory, !current.isSymlink {
+                        do {
+                            try self.channel.setImmutable(targetPath, true)
+                            guard self.channel.isImmutable(targetPath) else { throw ChannelFailure("冻结状态校验失败") }
+                        } catch {
+                            self.log("结束守护失败后的冻结回滚失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                        }
+                    }
+                    failures += 1
+                    self.log("结束守护失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    self.reportWorkProgress(label: "正在结束全部守护",
+                                            done: completed.count + failures, total: targets.count)
+                }
+            }
+            // 广告目录解冻：只动名下条目全部结束成功的应用的容器，
+            // 和按应用结束守护一个口径。
+            for (appKey, roots) in rootsByApp where appCompleted[appKey] == appTotals[appKey] {
+                for root in roots where !incompleteRoots.contains(root) {
+                    for relative in self.adDirectoryTree(container: root) {
+                        let full = root + "/" + relative
+                        guard self.channel.isImmutable(full) else { continue }
+                        do {
+                            try self.channel.setImmutable(full, false)
+                            guard !self.channel.isImmutable(full) else { throw ChannelFailure("文件夹解冻状态未能确认") }
+                            dirs += 1
+                        } catch { failures += 1 }
+                    }
+                }
+            }
+            let finishedApps = appTotals.keys.filter { appCompleted[$0] == appTotals[$0] }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.busyText = ""
+                self.workProgress = nil
+                let previous = self.recipes
+                let remaining = previous.filter { !completed.contains($0.id) }
+                self.store.file.recipes = remaining
+                if self.store.save() {
+                    self.recipes = remaining
+                } else {
+                    self.store.file.recipes = previous
+                    self.recipes = previous
+                    failures += 1
+                }
+                // 条目全摘干净的应用，文件夹守护记录也一并移除并解冻。
+                for appKey in finishedApps {
+                    let associated = Set(self.associatedGroups(for: appKey).map { $0.bundleID.lowercased() })
+                    let appGuards = self.directoryGuards.filter {
+                        $0.bundleID.lowercased() == appKey
+                            || associated.contains(($0.groupID ?? $0.bundleID).lowercased())
+                    }
+                    for item in appGuards { self.removeDirectoryGuard(item) }
+                }
+                self.log("结束全部守护：移除 \(completed.count) 个条目，解冻文件 \(unfrozen) 个、文件夹 \(dirs) 个，失败 \(failures) 项",
+                         failures == 0 ? .success : .warning)
+                let skipNote = whitelistedApps.isEmpty ? "" : "白名单里的 \(whitelistedApps.count) 个应用没动。"
+                self.alertText = failures == 0
+                    ? "已结束全部守护：文件与文件夹已解冻；占位资源已尝试恢复。\(skipNote)"
+                    : "结束全部守护部分完成：\(completed.count) 个条目已处理，仍有 \(failures) 项失败或索引未保存。请查看日志。\(skipNote)"
                 self.checkRecipes(silent: true)
             }
         }

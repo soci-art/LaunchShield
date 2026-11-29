@@ -77,6 +77,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Forgets the cached route so the next query re-reads the signed profile.
 - (void)resetRoute;
+/// 丢掉内存里的应用/共享组容器列表，下次查询重新枚举。
+- (void)invalidateContainers;
+/// 放掉所有 MCM 容器租约（长任务分批之间、进后台前调用）。
+- (void)releaseLeases;
+/// 放掉所有缓存的沙盒扩展句柄（挂起前调用，避免 0xDEAD10CC）。
+- (void)releaseGrants;
+/// 当前持有的沙盒扩展句柄数量（诊断用）。
+- (NSInteger)grantCount;
+
+/// APFS clone：1 = 已克隆，0 = 本卷不支持（调用方改流式），-1 = 失败。
+- (int)cloneFromLocalFile:(NSString *)path
+                   source:(NSString *)source
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *_Nullable)version;
 
 /// Every app data container (the container manager's class 2).
 - (NSArray<WQAppContainer *> *)appContainers;
@@ -103,6 +116,8 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 /// In-place 0-byte truncation; the 0-byte replacement the app is built around.
 - (WQOp *)truncateFile:(NSString *)path;
 - (WQOp *)truncateFile:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
+/// 清零专用：调用方已有备份，跳过原生的写前快照与逐文件 fsync。
+- (WQOp *)truncateFileWithoutBackup:(NSString *)path expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;
 /// Streams a local file over the target (restore of an existing file).
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source;
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version;

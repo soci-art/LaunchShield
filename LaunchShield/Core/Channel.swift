@@ -35,14 +35,48 @@ final class Channel {
     /// 重新读取签名配置并让底层重判路线。
     func resetRoute() { raw.resetRoute() }
 
-    func containers() -> [ContainerInfo] {
-        raw.appContainers().map {
+    /// 放掉 MCM 容器租约。长任务分批之间和进后台前调用，避免挂起时
+    /// 还握着容器锁被系统以 0xDEAD10CC 杀掉。
+    func releaseContainerLeases() {
+        raw.releaseLeases()
+    }
+
+    func releaseGrants() {
+        raw.releaseGrants()
+    }
+
+    /// 当前持有的沙盒扩展句柄数量（诊断用）。
+    var grantCount: Int {
+        Int(raw.grantCount())
+    }
+
+    /// 用 APFS clone 把源文件写到目标路径：不产生数据写入（不占
+    /// 每天 1 GB 的写入配额）。返回 1 成功、0 不支持、-1 失败。
+    func cloneToPath(_ path: String, from source: String, expectingVersion: ChannelFileVersion?) -> Int32 {
+        // ObjC 的 cloneFromLocalFile:source:expectingVersion: 导入 Swift
+        // 后叫 clone(fromLocalFile:source:expectingVersion:)——和本文件里
+        // write(fromLocalFile:)、create(fromLocalFile:) 同一个导入规律。
+        raw.clone(fromLocalFile: path, source: source, expectingVersion: expectingVersion?.channelValues)
+    }
+
+    /// 丢掉应用/共享组容器缓存（底层 5 分钟 TTL 之外的手动失效点）。
+    func invalidateContainers() {
+        raw.invalidateContainers()
+        rootCacheLock.lock()
+        rootCache.removeAll()
+        rootCacheLock.unlock()
+    }
+
+    func containers(force: Bool = false) -> [ContainerInfo] {
+        if force { invalidateContainers() }
+        return raw.appContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "")
         }
     }
 
-    func groupContainers() -> [ContainerInfo] {
-        raw.groupContainers().map {
+    func groupContainers(force: Bool = false) -> [ContainerInfo] {
+        if force { invalidateContainers() }
+        return raw.groupContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "", isGroup: true)
         }
     }
@@ -60,11 +94,29 @@ final class Channel {
     /// 没有组标识的是应用自己容器里的文件。组容器不在应用容器登记里，
     /// 只能从组容器列表里按组标识对。
     func rootPath(bundleID: String, groupID: String?) -> String? {
+        // 配方复查每 5 秒、每条配方都要定位一次；容器列表本身有 5 分钟
+        // 缓存，这里再把「标识 → 根路径」记住，免得每次都在几百条里线性找。
+        let key = bundleID + "\n" + (groupID ?? "")
+        let now = Date().timeIntervalSince1970
+        rootCacheLock.lock()
+        let cached = rootCache[key]
+        rootCacheLock.unlock()
+        if let cached, now - cached.at < 300 { return cached.path }
+
+        let value: String?
         if let groupID {
-            return groupContainers().first { $0.bundleID == groupID }?.path
+            value = groupContainers().first { $0.bundleID == groupID }?.path
+        } else {
+            value = containerPath(for: bundleID)
         }
-        return containerPath(for: bundleID)
+        rootCacheLock.lock()
+        rootCache[key] = (path: value, at: now)
+        rootCacheLock.unlock()
+        return value
     }
+
+    private let rootCacheLock = NSLock()
+    private var rootCache: [String: (path: String?, at: TimeInterval)] = [:]
 
     func children(of path: String) throws -> [FileItem] {
         let op = raw.listDirectory(path)
@@ -144,11 +196,13 @@ final class Channel {
         guard let sourceVersion else { throw ChannelFailure("备份缺少文件身份记录，已取消去除") }
         let currentVersion = try fileVersion(path)
         guard currentVersion.isSameObject(as: sourceVersion) else { throw ChannelFailure("目标文件已被替换，已取消去除") }
-        let currentMD5 = try md5(path)
-        guard currentMD5.caseInsensitiveCompare(expectedMD5) == .orderedSame else {
-            throw ChannelFailure("目标文件内容已变化，已取消去除")
-        }
-        let op = raw.truncateFile(path, expectingVersion: currentVersion.channelValues)
+        // 备份那一步已经把内容按 MD5 核对过；这里再整读一遍整份文件只为
+        // 复查内容，清零两千个文件就多 2 GB 的页缓存，得不偿失。身份
+        //（inode/大小/mtime/ctime）没变就截断，内容由备份校验兜底。
+        _ = expectedMD5
+        // 调用方（清零）在备份阶段已经留了一份完整备份，这里不再让原生层
+        // 重复做写前快照和逐文件 fsync：长批量里这是每文件固定开销。
+        let op = raw.truncateFileWithoutBackup(path, expectingVersion: currentVersion.channelValues)
         guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
     }
 

@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showAppPicker = false
+    @State private var showCheckPicker = false
     @State private var showWhitelist = false
     @State private var showTutorial = false
     @State private var showAnnouncement = false
@@ -100,8 +101,8 @@ struct ContentView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
-        .appAlert(state, active: !(showAppPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
-        .updateAlert(state, active: !(showAppPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .appAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .updateAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
         .onChange(of: scenePhase) { _, phase in
             // 回到前台时补查一次更新提醒（节流在 AppState 里）：
             // 发版时应用正开着的情况，靠这次补查才不会漏弹。
@@ -111,6 +112,10 @@ struct ContentView: View {
                 state.startForegroundRecurrenceMonitor()
             } else if phase == .background {
                 state.stopForegroundRecurrenceMonitor()
+                // 进后台且没有批量任务在跑时，把 MCM 容器租约放掉：
+                // 挂起时还握着容器锁，会被 RunningBoard 以 0xDEAD10CC 杀掉。
+                state.persistPendingScan()
+                state.releaseContainerLeasesIfIdle()
             }
         }
         .onAppear {
@@ -125,6 +130,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showAppPicker) {
             AppPickerView().environmentObject(state)
+        }
+        .sheet(isPresented: $showCheckPicker) {
+            AppPickerView(mode: .check).environmentObject(state)
         }
         .sheet(isPresented: $showWhitelist) {
             AppWhitelistView().environmentObject(state)
@@ -678,11 +686,16 @@ struct ContentView: View {
                 }
             }
             Divider().overlay(Color.primaryText.opacity(0.07))
-            HStack {
-                smallButton(state.allUserAppsChecked ? "取消批量选择" : "批量选择应用", symbol: "checklist") {
+            // 勾选拆成左右两个框（Grace 2026-11-29 定，渲染图先行）：
+            // 左边一键勾选（全勾上后再点变取消），右边手动勾选
+            // （打开应用列表自己勾）。原来是一条整宽的批量选择按钮。
+            HStack(spacing: 10) {
+                smallButton(state.allUserAppsChecked ? "取消一键勾选" : "一键勾选", symbol: "checklist") {
                     if requireSign() { state.toggleCheckAllUserApps() }
                 }
-                Spacer(minLength: 0)
+                smallButton("手动勾选", symbol: "list.bullet") {
+                    if requireSign() { showCheckPicker = true }
+                }
             }
             Button {
                 if state.checkedIDs.count >= 2 {
@@ -772,6 +785,40 @@ struct ContentView: View {
     /// 复发重冻卡再下面。素材计数在状态大卡里，这里不再重复摆方块。
     private var flowSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if state.restoredPendingCount > 0 {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle().fill(Color.accentCyan.opacity(0.14))
+                        Image(systemName: "arrow.clockwise.circle.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.accentCyan)
+                    }
+                    .frame(width: 32, height: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已恢复上次未完成的清单")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.primaryText)
+                        Text("\(state.restoredPendingCount) 个文件待清除，点「继续去除」即可，不用重新扫描")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        showClearConfirm = true
+                    } label: {
+                        Text("继续去除")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.accentCyan)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.accentWash.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(12)
+                .panel(radius: 14)
+            }
             VStack(spacing: 0) {
                 flowStep(number: 1,
                          title: "先扫描",
@@ -1353,8 +1400,31 @@ private struct AppWhitelistView: View {
                             Text("开关打开的应用会被完全跳过，不扫也不冻")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.secondaryText)
+                            Text(state.recognizedGameApps.isEmpty
+                                 ? "暂未识别到游戏"
+                                 : "已识别到 \(state.recognizedGameApps.count) 个游戏")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.secondaryText.opacity(0.85))
                         }
                         Spacer(minLength: 0)
+                        Button {
+                            if state.allGamesSkipped {
+                                state.unskipAllGames()
+                            } else {
+                                let added = state.skipAllGames()
+                                if added == 0 { state.alertText = "已识别到的游戏都已经跳过了。" }
+                            }
+                        } label: {
+                            Text(state.allGamesSkipped ? "取消跳过游戏" : "一键跳过游戏")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.accentCyan)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.accentWash.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.recognizedGameApps.isEmpty)
+                        .opacity(state.recognizedGameApps.isEmpty ? 0.45 : 1)
                     }
                 }
                 .padding(12)
