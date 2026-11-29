@@ -154,6 +154,22 @@ NSDictionary<NSString *, NSString *> *wq_app_display_names(void)
                                 }
                             } @catch (NSException *e) { }
                         }
+                        // 枚举出来的 proxy 有时不带分类；按 bundleID 再查一次
+                        // 单应用 proxy，通常能拿到 applicationCategory。
+                        if (![category isKindOfClass:NSString.class] || ![category length]) {
+                            @try {
+                                Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+                                if (proxyClass && [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+                                    id proxy = [proxyClass performSelector:@selector(applicationProxyForIdentifier:) withObject:bundleID];
+                                    id value = nil;
+                                    @try { value = [proxy valueForKey:@"applicationCategory"]; } @catch (NSException *e) { }
+                                    if (![value isKindOfClass:NSString.class] || ![value length]) {
+                                        @try { value = [proxy valueForKey:@"category"]; } @catch (NSException *e) { }
+                                    }
+                                    if ([value isKindOfClass:NSString.class] && [value length]) category = value;
+                                }
+                            } @catch (NSException *e) { }
+                        }
                         if ([category isKindOfClass:NSNumber.class]) category = [(NSNumber *)category stringValue];
                         if (![category isKindOfClass:NSString.class]) category = nil;
                         if ([bundleID isKindOfClass:NSString.class] && bundleID.length) {

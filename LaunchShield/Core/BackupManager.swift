@@ -409,15 +409,24 @@ struct BackupManager {
 
     static func md5(of url: URL) throws -> String {
         var hasher = Insecure.MD5()
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        // 同 wq_read_range：校验读不留在页缓存，避免清零时常驻内存被
-        // 一个个素材撑到 jetsam 的 per-process-limit。
-        _ = fcntl(handle.fileDescriptor, F_NOCACHE, 1)
+        // 不用 FileHandle：它每读一块都会产生 autoreleased 的 NSData，
+        // 清零在同一个 work 块里连续跑上千个文件，不排空的 autorelease
+        // 池会把「每个文件一整份数据」攒下来（构建 10/12 都是涨到 4 GB
+        // 的 per-process-limit）。这里用 POSIX read + 复用缓冲区，内存
+        // 只跟块大小有关，和文件数无关。
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw ChannelFailure("算校验值时打不开备份文件") }
+        defer { close(fd) }
+        _ = fcntl(fd, F_NOCACHE, 1)
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
         while true {
-            let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw ChannelFailure("算校验值时读不了备份文件")
+            }
+            if count == 0 { break }
+            hasher.update(data: Data(buffer[0..<count]))
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
