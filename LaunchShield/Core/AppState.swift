@@ -2413,6 +2413,10 @@ final class AppState: ObservableObject {
                 // 出错时把阶段带进日志：同一个「清不动」可能是备份、登记、
                 // 解冻、写前复查或截断任何一步，不标出来只能猜。
                 var stage = "检查"
+                let memSample = index % 50 == 0
+                let memIterationStart = memSample ? self.footprintMB() : 0
+                var memAfterTruncate = 0
+                var memAfterClearLog = 0
                 do {
                     let current = try self.channel.inspectItem(at: targetFile.path)
                     guard let current, !current.isDirectory, !current.isSymlink else {
@@ -2431,8 +2435,6 @@ final class AppState: ObservableObject {
                         // 备份和配方都记准这个根，之后定位才不会找错地方。
                         let located = location(of: targetFile, ownerID: ownerID)
                         stage = "备份"
-                        let memSample = index % 50 == 0
-                        let memIterationStart = memSample ? self.footprintMB() : 0
                         let memBeforeBackup = memIterationStart
                         let backupStarted = Date().timeIntervalSince1970
                         // 单个文件的工作包在自己的 autorelease pool 里：
@@ -2478,13 +2480,13 @@ final class AppState: ObservableObject {
                         let truncateStarted = Date().timeIntervalSince1970
                         try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
-                        let memAfterTruncate = memSample ? self.footprintMB() : 0
+                        memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {
                             self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
                         }
                         done += 1
                         self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
-                        let memAfterClearLog = memSample ? self.footprintMB() : 0
+                        memAfterClearLog = memSample ? self.footprintMB() : 0
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
                         // 才登记，优量汇、穿山甲这些清完不进名单、守护巡不到。
                         // 共享组里的文件把组标识一并记进配方，巡逻时按组容器
