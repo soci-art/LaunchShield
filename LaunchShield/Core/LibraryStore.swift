@@ -265,7 +265,10 @@ final class LibraryStore {
 /// 写入配额，超了会被 RunningBoard 以 bug_type 145 杀掉；这里把上限压到
 /// 300 MB，留足余量，到线就在文件边界暂停、下次继续。
 enum WriteBudget {
-    static let dailyLimit = 300 * 1024 * 1024
+    // 系统给这台机器的写入上限约 17 GB/24h（diskwrite 报告实测），
+    // 300 MB 太低：清零一停下就“写入额度用完”，继续去除也立刻停。
+    // 留足余量后取 8 GB，正常清理不会撞线，仍能在极端情况前刹住。
+    static let dailyLimit = 8 * 1024 * 1024 * 1024
     private static let lock = NSLock()
 
     private static func rollIfNeeded() {
