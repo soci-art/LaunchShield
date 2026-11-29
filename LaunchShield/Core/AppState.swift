@@ -4397,10 +4397,6 @@ DispatchQueue.main.async {
     /// 一键冻结已复发文件：把所有又变大的配方文件重新备份、清零、冻结。
     /// 光冻不清空等于把广告内容锁在里面，所以顺序是先备份、清零、再冻。
     func refreezeRelapsed() {
-        if fastMode {
-            alertText = "极速模式下不生成备份。「重新去除并冻结」需要备份，暂不可用；请用主页「开始去除」处理复发文件。"
-            return
-        }
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         let targets = recipes.filter {
@@ -4413,18 +4409,34 @@ DispatchQueue.main.async {
             return
         }
         isBusy = true
-        busyText = "正在重新冻结已复发的文件…"
-        workProgress = WorkProgress(label: "正在重新冻结已复发的文件", done: 0,
+        busyText = "正在重新去除并冻结已复发文件…"
+        workProgress = WorkProgress(label: "正在重新去除并冻结已复发文件", done: 0,
                                     total: targets.count, detail: nil)
         work.async {
             var done = 0
             var newBackups: [BackupRecord] = []
             for (index, recipe) in targets.enumerated() {
-                defer { self.reportWorkProgress(label: "正在重新冻结已复发的文件", done: index + 1, total: targets.count) }
+                defer { self.reportWorkProgress(label: "正在重新去除并冻结已复发文件", done: index + 1, total: targets.count) }
                 guard let root = self.channel.rootPath(bundleID: recipe.bundleID, groupID: recipe.groupID) else { continue }
                 let full = RecipeEngine.fullPath(recipe, container: root)
                 guard let item = self.channel.item(at: full), !item.isDirectory, !item.isSymlink, item.size > 0 else { continue }
                 if DatabaseFile.matches(relativePath: recipe.relativePath) { continue }
+                if self.fastMode {
+                    let wasImmutable = self.channel.isImmutable(full)
+                    do {
+                        if wasImmutable { try self.channel.setImmutable(full, false) }
+                        guard let version = try? self.channel.fileVersion(full) else {
+                            throw ChannelFailure("无法读取文件身份")
+                        }
+                        try self.channel.clearAndFreeze(full, matching: version)
+                        done += 1
+                        self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
+                    } catch {
+                        if wasImmutable { try? self.channel.setImmutable(full, true) }
+                        self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    }
+                    continue
+                }
                 do {
                     let wasImmutable = self.channel.isImmutable(full)
                     let record = try self.backupManager.backup(path: full,
@@ -4434,6 +4446,9 @@ DispatchQueue.main.async {
                                                                 source: "复发重冻",
                                                                 groupID: recipe.groupID,
                                                                 channel: self.channel)
+                    self.store.file.backups.removeAll {
+                        $0.bundleID == recipe.bundleID && $0.relativePath == recipe.relativePath && $0.groupID == recipe.groupID
+                    }
                     try self.store.registerBackup(record)
                     newBackups.append(record)
                     do {
@@ -4462,9 +4477,9 @@ DispatchQueue.main.async {
                         throw error
                     }
                     done += 1
-                    self.log("已重新冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
+                    self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
                 } catch {
-                    self.log("重新冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
                 }
             }
             DispatchQueue.main.async {

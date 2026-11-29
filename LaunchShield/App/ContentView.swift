@@ -892,9 +892,9 @@ struct ContentView: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.orange)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("一键冻结已复发（\(state.recurredRecipeCount)）")
+                            Text("重新去除并冻结已复发（\(state.recurredRecipeCount)）")
                                 .font(.system(size: 16, weight: .semibold))
-                            Text("把又变大的文件重新去除并冻结")
+                            Text("把又变大的文件重新清除并冻结")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.secondaryText)
                         }
