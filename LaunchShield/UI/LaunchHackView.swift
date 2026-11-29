@@ -1601,7 +1601,7 @@ struct LaunchHackView: View {
                         Text("\(model.gallery.count) 项")
                             .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.secondaryText)
                     }
-                    Text("按证据排出的大图和动态素材，小图已略过。点开看：视频能播、动图会动，成套的看代表图和整个文件夹的内容。认出是广告就标记它，标好点上面「去除选中的广告」直接去除。")
+                    Text("按证据排出的大图和动态素材，小图已略过。点开看：视频能播、动图会动，成套的看代表图和整个文件夹的内容。认出是广告就标记它，标记会同步到主页素材清单，回主页点「开始去除」统一处理。")
                         .font(.system(size: 12)).foregroundStyle(Color.secondaryText)
                     // 第 62 条：固定三列、每格等大正方形；图片用
                     // overlay 塞进格子并裁切，绝不溢出压到邻格；
