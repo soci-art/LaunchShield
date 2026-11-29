@@ -41,7 +41,12 @@ struct BackupManager {
             try Self.validateBackupDirectory(staging, root: store.backupRoot)
             // APFS clone 优先：与源共享数据块，不产生数据写入（不占每天
             // 1 GB 的写入配额）。克隆后截断源文件也不影响备份字节。
-            let cloneResult = channel.cloneToPath(local.path, from: path, expectingVersion: nil)
+            // 小文件改为流式拷贝：APFS clone 每个文件会记约 1 MB 的
+            // 进程文件页，几千个就上 GB；小文件真实拷贝的字节很少，不占
+            // 写入配额的量级，也不会把 footprint 顶起来。大文件仍 clone。
+            let cloneResult: Int32 = item.size <= 1_048_576
+                ? 0
+                : channel.cloneToPath(local.path, from: path, expectingVersion: nil)
             if cloneResult < 0 { throw ChannelFailure("备份复制失败") }
             if cloneResult == 0 {
                 try channel.copyToLocal(path: path, destination: local.path)
