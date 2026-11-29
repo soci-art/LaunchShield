@@ -48,10 +48,10 @@ final class Channel {
     /// 用 APFS clone 把源文件写到目标路径：不产生数据写入（不占
     /// 每天 1 GB 的写入配额）。返回 1 成功、0 不支持、-1 失败。
     func cloneToPath(_ path: String, from source: String, expectingVersion: ChannelFileVersion?) -> Int32 {
-        // ObjC 的 cloneFromLocalFile:source:expectingVersion: 被 Swift
-        // 导入器改名成 clone(from:source:expectingVersion:)（第一个参数
-        // 是目标路径、标签叫 from），按导入后的名字调用。
-        raw.clone(from: path, source: source, expectingVersion: expectingVersion?.channelValues)
+        // ObjC 的 cloneFromLocalFile:source:expectingVersion: 导入 Swift
+        // 后叫 clone(fromLocalFile:source:expectingVersion:)——和本文件里
+        // write(fromLocalFile:)、create(fromLocalFile:) 同一个导入规律。
+        raw.clone(fromLocalFile: path, source: source, expectingVersion: expectingVersion?.channelValues)
     }
 
     /// 丢掉应用/共享组容器缓存（底层 5 分钟 TTL 之外的手动失效点）。
