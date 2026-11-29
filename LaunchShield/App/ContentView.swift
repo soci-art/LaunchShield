@@ -210,8 +210,7 @@ struct ContentView: View {
                           actions: [AppDialogAction(title: "继续（本次不再拦写入）", style: .destructive) {
                               state.continueAfterBudgetOverride()
                           }],
-                          cancelTitle: "明天再继续",
-                          onCancel: { state.dismissBudgetOverride() })
+                          cancelTitle: nil)
             } else if showClearConfirm {
                 AppDialog(icon: "shield",
                           title: "确定要去除这些素材吗？",
