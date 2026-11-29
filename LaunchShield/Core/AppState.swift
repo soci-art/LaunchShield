@@ -355,6 +355,11 @@ final class AppState: ObservableObject {
         log("已从排除白名单移除：\(bundleID)，该应用恢复正常处理", .notice)
     }
     /// 一键勾选选中的应用（批量扫描/清零的目标集）；为空时按单个目标走。
+    /// 极速模式：只清除并冻结，不备份（清掉后无法还原）。
+    @Published var fastMode: Bool = UserDefaults.standard.bool(forKey: "ls.fastMode") {
+        didSet { UserDefaults.standard.set(fastMode, forKey: "ls.fastMode") }
+    }
+
     @Published var checkedIDs: Set<String> = [] {
         didSet {
             // 勾选状态跨启动保留。
@@ -2491,21 +2496,37 @@ final class AppState: ObservableObject {
                         // 单个文件的工作包在自己的 autorelease pool 里：
                         // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
                         // 前池子不排空，Foundation 桥接对象会按文件累积。
-                        let record = try autoreleasepool {
-                            try self.backupManager.backup(path: targetFile.path,
-                                                          relativePath: targetFile.relativePath,
-                                                          bundleID: ownerID,
-                                                          appName: ownerName,
-                                                          source: targetFile.group,
-                                                          groupID: located.groupID,
-                                                          channel: self.channel)
+                        let record: BackupRecord
+                        if self.fastMode {
+                            // 极速模式：不备份，只留一条当场抓到身份的记录，
+                            // 后面的写前复查和截断都用它核对，不清就不产生任何副本。
+                            var fast = BackupRecord(id: UUID(), bundleID: ownerID,
+                                                    groupID: located.groupID, appName: ownerName,
+                                                    relativePath: targetFile.relativePath,
+                                                    localFileName: "", originalSize: size,
+                                                    md5: "", createdAt: Date(),
+                                                    source: targetFile.group)
+                            fast.sourceVersion = try self.channel.fileVersion(targetFile.path)
+                            record = fast
+                        } else {
+                            record = try autoreleasepool {
+                                try self.backupManager.backup(path: targetFile.path,
+                                                              relativePath: targetFile.relativePath,
+                                                              bundleID: ownerID,
+                                                              appName: ownerName,
+                                                              source: targetFile.group,
+                                                              groupID: located.groupID,
+                                                              channel: self.channel)
+                            }
                         }
-                        stage = "登记"
+                        stage = self.fastMode ? "检查" : "登记"
                         let memAfterBackup = memSample ? self.footprintMB() : 0
-                        try self.store.registerBackup(record)
+                        if !self.fastMode {
+                            try self.store.registerBackup(record)
+                        }
                         let memAfterRegister = memSample ? self.footprintMB() : 0
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
-                        newBackups.append(record)
+                        if !self.fastMode { newBackups.append(record) }
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
                         // 这里只复查文件身份（inode/大小/时间），不再把整份
                         // 素材重算一遍 MD5——大视频上这一遍就是几十 MB 的读。

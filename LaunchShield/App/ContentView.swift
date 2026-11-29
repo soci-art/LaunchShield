@@ -978,6 +978,16 @@ struct ContentView: View {
                 }
             }
             .panel(radius: 20)
+            Toggle(isOn: $state.fastMode) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("极速模式（不备份）")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("只清除并冻结，不保留备份，清掉后无法还原")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.secondaryText)
+                }
+            }
+            .tint(.orange)
             HStack(spacing: 12) {
                 opsPairButton(title: "清除扫描", symbol: "trash",
                               disabled: state.scanTargets.isEmpty && state.launchHackMarks.isEmpty && state.launchHackFindings.isEmpty) {
