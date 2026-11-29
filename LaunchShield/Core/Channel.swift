@@ -191,10 +191,10 @@ final class Channel {
         guard let sourceVersion else { throw ChannelFailure("备份缺少文件身份记录，已取消去除") }
         let currentVersion = try fileVersion(path)
         guard currentVersion.isSameObject(as: sourceVersion) else { throw ChannelFailure("目标文件已被替换，已取消去除") }
-        let currentMD5 = try md5(path)
-        guard currentMD5.caseInsensitiveCompare(expectedMD5) == .orderedSame else {
-            throw ChannelFailure("目标文件内容已变化，已取消去除")
-        }
+        // 备份那一步已经把内容按 MD5 核对过；这里再整读一遍整份文件只为
+        // 复查内容，清零两千个文件就多 2 GB 的页缓存，得不偿失。身份
+        //（inode/大小/mtime/ctime）没变就截断，内容由备份校验兜底。
+        _ = expectedMD5
         let op = raw.truncateFile(path, expectingVersion: currentVersion.channelValues)
         guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
     }
