@@ -2332,6 +2332,19 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// LaunchHack 标记：只处理该组已同步进清单的素材；极速模式走同一
+    /// 清零循环（不备份，直接校验+截断+冻结）。
+    func clearLaunchHackMarked() {
+        let marked = scanTargets.filter { $0.group == Self.launchHackTargetGroup }
+        guard !marked.isEmpty else {
+            alertText = launchHackMarks.isEmpty
+                ? "还没有标记好的广告。先在素材墙里点开素材，认出是广告就标记它，再回来去除。"
+                : "标记的文件已经清除并冻结，不需要再处理；要重新标记请先在素材墙里取消旧标记。"
+            return
+        }
+        performClear(onlyGroup: Self.launchHackTargetGroup)
+    }
+
     func clearAllAfterScan() {
         // 第 68 条：全部清零只对已扫描到的素材执行。没有扫描
         // 结果时不再自动先扫一遍（主页按钮已改为弹提醒让用户
