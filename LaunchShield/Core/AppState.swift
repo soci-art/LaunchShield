@@ -2300,21 +2300,6 @@ final class AppState: ObservableObject {
         performClear()
     }
 
-    /// LaunchHack 页内的「去除选中的广告」（Grace 2026-11-26）：只去除
-    /// 用户在素材墙里标记好的那批，不用回主页再走一遍；主页扫描到的
-    /// 待处理素材这次不动。
-    func clearLaunchHackMarked() {
-        let marked = scanTargets.filter { $0.group == Self.launchHackTargetGroup }
-        guard !marked.isEmpty else {
-            // 极速模式会把已标记的文件清成 0 字节并冻结，同步时被跳过；
-            // 这时不该说“没有标记”，而是明确它们已经处理过了。
-            alertText = launchHackMarks.isEmpty
-                ? "还没有标记好的广告。先在素材墙里点开素材，认出是广告就标记它，再回来去除。"
-                : "标记的文件已经清除并冻结，不需要再处理；要重新标记请先在素材墙里取消旧标记。"
-            return
-        }
-        performClear(onlyGroup: Self.launchHackTargetGroup)
-    }
 
     /// 第 83 条：冻结分批限速。清零收尾一口气连冻上百个文件和
     /// 文件夹时，通道操作在一秒内密集打出，界面出过重影（构建
