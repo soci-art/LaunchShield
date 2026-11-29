@@ -1980,7 +1980,6 @@ final class AppState: ObservableObject {
         scanTargets = []
     }
 
-}
 
     // MARK: - Scan and batch clear
 
