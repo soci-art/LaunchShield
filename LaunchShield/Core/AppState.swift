@@ -2339,6 +2339,7 @@ final class AppState: ObservableObject {
             var newBackups: [BackupRecord] = []
             var newRecipes: [Recipe] = []
             var paused = false
+            var lastMemorySampleMB = 0
             // 同一个文件在这次清零里要被问三次「它落在哪个容器」（备份、
             // 冻文件夹、建文件夹守护），每次都重算一遍容器比对没有意义。
             // 按路径记一次，后面直接查。
@@ -2375,7 +2376,9 @@ final class AppState: ObservableObject {
                     let beforeMB = self.footprintMB()
                     _ = malloc_zone_pressure_relief(nil, 0)
                     let afterMB = self.footprintMB()
-                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，交还 \(max(0, beforeMB - afterMB)) MB", .info)
+                    let delta = max(0, afterMB - lastMemorySampleMB)
+                    lastMemorySampleMB = afterMB
+                    self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/50，交还 \(max(0, beforeMB - afterMB)) MB", .info)
                     if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
@@ -2607,7 +2610,11 @@ final class AppState: ObservableObject {
                     self.log("文件已清零，但守护配方未能保存到本机；重启后可能无法自动复查", .warning)
                 }
 
-                self.log("清零完成：\(done) 个文件已截断为 0 字节", .success)
+                if paused {
+                    self.log("已暂停：已清掉 \(done) 个文件，待清除清单已保留", .warning)
+                } else {
+                    self.log("清零完成：\(done) 个文件已截断为 0 字节", .success)
+                }
                 let clearElapsed = Date().timeIntervalSince1970 - clearStartedAt
                 let paceSeconds = Double(freezePace / 10) * 0.06
                 let otherSeconds = max(0, clearElapsed - timeBackup - timeTruncate)
