@@ -5091,6 +5091,27 @@ DispatchQueue.main.async {
         }
         let wasImmutable = channel.isImmutable(file.path)
         let located = locateFile(path: file.path, relativePath: file.relativePath, ownerID: ownerID)
+        if fastMode {
+            do {
+                if wasImmutable { try channel.setImmutable(file.path, false) }
+                guard let version = try? channel.fileVersion(file.path) else {
+                    throw ChannelFailure("无法读取文件身份")
+                }
+                try channel.clearAndFreeze(file.path, matching: version)
+                if located.isKnown {
+                    newRecipes.append(Recipe(id: UUID(), bundleID: ownerID, appName: ownerName,
+                                             relativePath: file.relativePath, createdAt: Date(),
+                                             frozen: false, placeholder: false, lastCheckedAt: Date(),
+                                             lastState: RecipeState.normal.rawValue,
+                                             groupID: located.groupID, source: source))
+                }
+                return true
+            } catch {
+                if wasImmutable { try? channel.setImmutable(file.path, true) }
+                log("极速补扫失败：\(file.relativePath)：\(error.localizedDescription)", .warning)
+                return false
+            }
+        }
         do {
             let current = try channel.inspectItem(at: file.path)
             guard let current, !current.isDirectory, !current.isSymlink, current.size > 0 else {
