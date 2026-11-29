@@ -2313,7 +2313,9 @@ final class AppState: ObservableObject {
     /// 摊开；已经冻着的只是复数、不调冻结、不占额度。
     private func freezePaceTick(_ counter: inout Int) {
         counter += 1
-        if counter % 10 == 0 {
+        // 60 ms 的停顿是为了避开 iOS 27 beta 的界面重影；实测每 10 个
+        // 停顿过于保守，改成每 25 个，万级文件能省约 1 分钟，重影仍被摊开。
+        if counter % 25 == 0 {
             Thread.sleep(forTimeInterval: 0.06)
         }
     }
