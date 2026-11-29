@@ -226,6 +226,20 @@ struct ContentView: View {
                               state.refreezeRelapsed()
                           }],
                           onCancel: { showRefreezeConfirm = false })
+            } else if state.offerBudgetOverride {
+                // 写入配额到线：给一个显式放行入口，而不是逼用户等到明天。
+                AppDialog(icon: "exclamationmark.triangle",
+                          title: "今天的写入额度用完了",
+                          message: "继续会超出系统给单个 App 的单日写入额度，极端情况下可能被系统终止；已清掉的文件和待清除清单都会保留，重开后可继续。",
+                          actions: [
+                            AppDialogAction(title: "今天不再拦写入，继续去除", style: .destructive) {
+                                state.continueAfterBudgetOverride()
+                            },
+                            AppDialogAction(title: "先停下", style: .quiet) {
+                                state.offerBudgetOverride = false
+                            }
+                          ],
+                          onCancel: { state.offerBudgetOverride = false })
             } else if showClearConfirm {
                 AppDialog(icon: "shield",
                           title: "确定要去除这些素材吗？",

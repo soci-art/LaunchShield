@@ -963,6 +963,21 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
     return [WQOp ok:@(0)];
 }
 
+- (WQOp *)truncateFileWithoutBackup:(NSString *)path expectingVersion:(NSDictionary<NSString *,NSNumber *> *)version
+{
+    NSString *error = nil;
+    if (!version || !wq_truncate_if_unchanged_without_backup(path, version, &error))
+        return [WQOp fail:[self messageFor:error fallback:@"目标文件身份或内容已变化，已取消去除"]];
+    return [WQOp ok:@(0)];
+}
+
+- (int)cloneFromLocalFile:(NSString *)path
+                   source:(NSString *)source
+        expectingVersion:(NSDictionary<NSString *, NSNumber *> *)version
+{
+    return wq_clone_from_file(path, source, version);
+}
+
 
 - (WQOp *)writeFromLocalFile:(NSString *)path source:(NSString *)source
 {

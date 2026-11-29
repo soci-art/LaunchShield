@@ -34,6 +34,11 @@ final class LibraryStore {
 
     let root: URL
     let backupRoot: URL
+    /// 备份字节的单一存放区：blobs/<两位>/<记录名>。
+    /// 清零阶段有意不算 MD5（整读会让 footprint 随文件数线性涨），所以这里
+    /// 按记录名而不是内容摘要寻址——同一份内容被多次备份会有多份拷贝，
+    /// 但还原时按记录里的名字能直接定位，不再一个记录开一个目录。
+    let blobRoot: URL
 
     private var jsonURL: URL { root.appendingPathComponent("library.json") }
     /// 备份登记用的追加日志：一条记录一行，写完即 fsync。
@@ -41,11 +46,15 @@ final class LibraryStore {
     /// 两万个文件时写入量是 O(n²)，几十 GB 都花在重写索引上；这里
     /// 改成追加一行，收尾或下一次 save 时再合并回 library.json。
     private var journalURL: URL { root.appendingPathComponent("backups.journal") }
-    /// 日志/索引的互斥：17/18 上同样存在“追加与合并并发”的窗口。
-    private let lock = NSRecursiveLock()
-    /// 常驻日志 fd：不再每条记录开一个 FileHandle。
-    private var journalFD: Int32 = -1
     private(set) var loadFailure: String?
+    /// 登记（追加日志）和合并（写库＋截断日志）可能来自不同线程：
+    /// 清零在 work 队列追加，配方复查/删备份在主线程 save。以前 save
+    /// 直接删除日志文件，追加正好打开时会失败（真机清零出现过
+    /// “The file couldn't be opened.”把文件跳过）。现在全部串行。
+    private let lock = NSRecursiveLock()
+    /// 日志文件的常驻 fd：每条记录开一个 FileHandle 在长批量里会留下
+    /// 每文件几 MB 的 Foundation 缓冲，改成 POSIX 追加后不再按文件增长。
+    private var journalFD: Int32 = -1
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -54,12 +63,22 @@ final class LibraryStore {
             ?? docs
         root = support.appendingPathComponent("LaunchShield", isDirectory: true)
         backupRoot = docs.appendingPathComponent("LaunchShieldBackups", isDirectory: true)
+        blobRoot = backupRoot.appendingPathComponent("blobs", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: blobRoot, withIntermediateDirectories: true)
+        // 日志文件常驻：只追加/截断，不再删了重建。
+        if !FileManager.default.fileExists(atPath: journalURL.path) {
+            FileManager.default.createFile(atPath: journalURL.path, contents: nil)
+        }
+        journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644)
         load()
+        collectGarbageBlobs()
     }
 
     func load() {
+        lock.lock()
+        defer { lock.unlock() }
         if FileManager.default.fileExists(atPath: jsonURL.path) {
             do {
                 let data = try Data(contentsOf: jsonURL)
@@ -89,6 +108,8 @@ final class LibraryStore {
     /// The throwing form is used before destructive file operations so a
     /// failed index write prevents the target from being truncated.
     func saveOrThrow() throws {
+        lock.lock()
+        defer { lock.unlock() }
         if let loadFailure {
             throw CocoaError(.fileReadCorruptFile, userInfo: [
                 NSLocalizedDescriptionKey: "本机守护库无法读取，为避免覆盖损坏数据，已阻止写入：\(loadFailure)"
@@ -106,21 +127,31 @@ final class LibraryStore {
             ])
         }
         loadFailure = nil
-        // 合并已完成，日志里的记录都进了 library.json；删失败也不怕，
-        // 下次加载时按 id 去重会跳过重复。
-        if journalFD >= 0 { _ = ftruncate(journalFD, 0); _ = fsync(journalFD) }
+        // 合并已完成：把日志截断为 0，保留文件本身。删除文件会和并发
+        // 追加撞车，截断则不会——追加永远能打开同一个 inode。
+        if journalFD >= 0 {
+            _ = ftruncate(journalFD, 0)
+            _ = fsync(journalFD)
+        }
     }
 
     /// Register a backup record durably before its source file is modified.
     /// Appends one journal line and fsyncs it; the full-library rewrite is
     /// deferred to save(). On failure the in-memory index is left unchanged.
     func registerBackup(_ record: BackupRecord) throws {
+        lock.lock()
+        defer { lock.unlock() }
         if file.backups.contains(where: { $0.id == record.id }) { return }
         do {
             try appendToJournal(record)
         } catch {
             // 记录没落盘，这份备份不作数：删掉刚拷出来的字节，原文件没动。
-            try? FileManager.default.removeItem(at: backupDirectoryURL(for: record.id))
+            // blob 记录不在自己的目录里，删的是 blobs 下那一个文件。
+            if record.storageKind == "blob" {
+                try? FileManager.default.removeItem(at: blobURL(for: record.localFileName))
+            } else {
+                try? FileManager.default.removeItem(at: backupDirectoryURL(for: record.id))
+            }
             throw error
         }
         file.backups.append(record)
@@ -135,9 +166,13 @@ final class LibraryStore {
                 NSLocalizedDescriptionKey: "备份记录含换行，无法写入日志"
             ])
         }
-        if journalFD < 0 { journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644) }
+        if journalFD < 0 {
+            journalFD = open(journalURL.path, O_RDWR | O_CREAT | O_APPEND, 0o644)
+        }
         guard journalFD >= 0 else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "备份登记日志无法打开"])
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "备份登记日志无法打开：\(journalURL.path)"
+            ])
         }
         let end = lseek(journalFD, 0, SEEK_END)
         if end > 0 {
@@ -149,7 +184,9 @@ final class LibraryStore {
         try JournalWriter.writeAll(data, to: journalFD)
         try JournalWriter.writeAll(Data([0x0A]), to: journalFD)
         if fsync(journalFD) != 0 {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "备份登记日志同步失败"])
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "备份登记日志同步失败"
+            ])
         }
     }
 
@@ -165,6 +202,60 @@ final class LibraryStore {
         }
     }
 
+    /// blob 的目标路径（按记录名，见 blobRoot 的说明）。
+    func blobURL(for md5: String) -> URL {
+        blobRoot
+            .appendingPathComponent(String(md5.prefix(2)), isDirectory: true)
+            .appendingPathComponent(md5)
+    }
+
+    /// 已存在的 blob；没有就 nil（老备份走「一记录一目录」的路径）。
+    func existingBlob(for md5: String) -> URL? {
+        let url = blobURL(for: md5)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 把临时文件落成 blob：同 md5 已存在就丢弃临时文件；否则移动过去
+    ///（rename，不产生数据写入）。
+    func installBlob(from temp: URL, md5: String) throws {
+        let destination = blobURL(for: md5)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        try FileManager.default.moveItem(at: temp, to: destination)
+    }
+
+    /// 删掉没有任何记录引用的 blob（启动跑一次）。
+    func collectGarbageBlobs() {
+        lock.lock()
+        let referenced = Set(file.backups.compactMap { record -> String? in
+            record.storageKind == "blob" ? record.localFileName : nil
+        })
+        lock.unlock()
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: blobRoot,
+                                                                        includingPropertiesForKeys: nil) else { return }
+        for folder in folders where (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: folder,
+                                                                           includingPropertiesForKeys: nil) else { continue }
+            for file in files {
+                let name = file.lastPathComponent
+                if !referenced.contains(name) {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+            if (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+                try? FileManager.default.removeItem(at: folder)
+            }
+        }
+    }
+
     func backupFileURL(for record: BackupRecord) -> URL {
         backupRoot
             .appendingPathComponent(record.id.uuidString, isDirectory: true)
@@ -177,15 +268,69 @@ final class LibraryStore {
 }
 
 
+/// 每天的真实流式写入账本（clone 不计）。iOS 对每个应用有约 1 GB/24h 的
+/// 写入配额，超了会被 RunningBoard 以 bug_type 145 杀掉；这里把上限压到
+/// 300 MB，留足余量，到线就在文件边界暂停、下次继续。
+enum WriteBudget {
+    // 系统给这台机器的写入上限约 17 GB/24h（diskwrite 报告实测），
+    // 300 MB 太低：清零一停下就“写入额度用完”，继续去除也立刻停。
+    // 留足余量后取 8 GB，正常清理不会撞线，仍能在极端情况前刹住。
+    // 保守默认 1 GB：不同机型/系统实测过 1 GB、4.3 GB、17 GB 三种系统上限，
+    // 不能按某一台机器拍大数。到线只暂停、不清清单；用户可在弹窗里显式放行。
+    static let dailyLimit = 1024 * 1024 * 1024
+    private static let lock = NSLock()
+
+    private static func rollIfNeeded() {
+        let day = String(Int(Date().timeIntervalSince1970 / 86400))
+        if UserDefaults.standard.string(forKey: "ls.writeBudgetDay") != day {
+            UserDefaults.standard.set(day, forKey: "ls.writeBudgetDay")
+            UserDefaults.standard.set(0, forKey: "ls.writeBudgetBytes")
+        }
+    }
+
+    static func noteStreamed(_ bytes: Int64) {
+        guard bytes > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        rollIfNeeded()
+        let used = UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes")
+        UserDefaults.standard.set(used + Int(bytes), forKey: "ls.writeBudgetBytes")
+    }
+
+    /// 用户点过「继续（本次不再拦写入）」后，当天不再拦。
+    static func overrideToday() {
+        lock.lock()
+        defer { lock.unlock() }
+        rollIfNeeded()
+        UserDefaults.standard.set(UserDefaults.standard.string(forKey: "ls.writeBudgetDay"),
+                                  forKey: "ls.writeBudgetOverrideDay")
+    }
+
+    static var exhausted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        rollIfNeeded()
+        let day = UserDefaults.standard.string(forKey: "ls.writeBudgetDay")
+        if UserDefaults.standard.string(forKey: "ls.writeBudgetOverrideDay") == day { return false }
+        return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= dailyLimit
+    }
+}
+
+
+/// 把一段字节完整追加到日志 fd（处理部分写）。
 enum JournalWriter {
     static func writeAll(_ data: Data, to fd: Int32) throws {
         try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             guard let base = raw.baseAddress else { return }
             var offset = 0
             while offset < raw.count {
-                let n = write(fd, base.advanced(by: offset), raw.count - offset)
-                if n <= 0 { throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "备份登记日志写入失败"]) }
-                offset += n
+                let written = write(fd, base.advanced(by: offset), raw.count - offset)
+                if written <= 0 {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [
+                        NSLocalizedDescriptionKey: "备份登记日志写入失败"
+                    ])
+                }
+                offset += written
             }
         }
     }

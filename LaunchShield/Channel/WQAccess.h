@@ -332,4 +332,16 @@ WQMeasureResult wq_measure_tree_resumable(NSString *dir, NSString *scope, NSStri
 void wq_scan_set_paused(BOOL paused);
 BOOL wq_scan_wait(WQScanCancellation *_Nullable cancellation);
 
+/// APFS-clones `source` onto `path` (1 = cloned, 0 = unsupported, -1 = failed).
+/// No data bytes are written, so it does not consume the per-app daily write
+/// allowance; the caller falls back to a streaming copy on 0.
+int wq_clone_from_file(NSString *path, NSString *source,
+                       NSDictionary<NSString *, NSNumber *> *_Nullable expected);
+
+/// Empties the file without the native rollback snapshot or a per-file fsync.
+/// Callers that already hold a verified backup take this path in long batches.
+BOOL wq_truncate_if_unchanged_without_backup(NSString *path,
+                                             NSDictionary<NSString *, NSNumber *> *_Nullable expected,
+                                             NSString **_Nullable errorText);
+
 NS_ASSUME_NONNULL_END

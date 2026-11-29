@@ -1375,6 +1375,98 @@ BOOL wq_write_if_unchanged_get_version(NSString *path, NSData *data, NSDictionar
     return wq_write_checked(path, data, expected, savedVersion, YES, errorText);
 }
 
+int wq_clone_from_file(NSString *path, NSString *source, NSDictionary<NSString *, NSNumber *> *expected)
+{
+    struct stat before = {0};
+    BOOL haveBefore = wq_stat(path, &before) && S_ISREG(before.st_mode);
+    if (haveBefore && expected && ![wq_version_for_stat(&before) isEqualToDictionary:expected]) {
+        wq_log(@"clone: target changed before clone: %@", path);
+        return -1;
+    }
+    int in = wq_open(source, O_RDONLY, 0);
+    if (in < 0) {
+        wq_log(@"clone: cannot open source %@: %@", source, wq_errno(errno));
+        return -1;
+    }
+    NSString *parentPath = path.stringByDeletingLastPathComponent;
+    int parent = WQOpenDirectoryNoLinksFlags(parentPath, O_SEARCH);
+    if (parent < 0 && wq_is_denied(errno) && wq_grant(parentPath)) {
+        parent = WQOpenDirectoryNoLinksFlags(parentPath, O_SEARCH);
+    }
+    if (parent < 0) {
+        wq_log(@"clone: cannot open destination folder %@: %@", parentPath, wq_errno(errno));
+        close(in);
+        return -1;
+    }
+    NSString *leaf = path.lastPathComponent;
+    NSString *temp = [@".wq-clone-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    if (fclonefileat(in, parent, temp.fileSystemRepresentation, 0) != 0) {
+        int err = errno;
+        close(in); close(parent);
+        if (err == EXDEV || err == ENOTSUP || err == EOPNOTSUPP || err == EINVAL || err == ENOSYS) {
+            // 这行是「clone 没生效、改走流式拷贝」的唯一证据：构建 11 的
+            // 磁盘写入偏高，需要看它是每文件都出现还是个别路径。
+            wq_log(@"clone: unsupported (%@) for %@; streaming", wq_errno(err), path);
+            return 0;
+        }
+        wq_log(@"clone: fclonefileat failed for %@: %@", path, wq_errno(err));
+        return -1;
+    }
+    int cloned = openat(parent, temp.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat sourceStat = {0}, clonedStat = {0};
+    BOOL ok = fstat(in, &sourceStat) == 0;
+    ok = ok && cloned >= 0 && fstat(cloned, &clonedStat) == 0
+        && S_ISREG(clonedStat.st_mode) && clonedStat.st_size == sourceStat.st_size;
+    if (ok) {
+        // clone 会继承源文件的 UF_IMMUTABLE / UF_APPEND 等标志（冻结的
+        // 素材全带着 UF_IMMUTABLE）。带着这些标志，rename 会被内核以
+        // EPERM 拒绝——这正是还原前快照 1,974 次失败的原因。快照和
+        // 备份都是我们自己的副本，必须可变，这里统一清掉。
+        if (fchflags(cloned, 0) != 0) {
+            wq_log(@"clone: cannot clear flags on %@ (%@); continuing", temp, wq_errno(errno));
+        }
+        // 不再对每个 clone 逐个 fsync：长批量里这是每文件一次落盘事务，
+        // 既慢又会把文件页/事务记到进程头上。clone 本身是 CoW，内容由源文件保证。
+
+    }
+    if (cloned >= 0) close(cloned);
+    if (ok) {
+        if (renameat(parent, temp.fileSystemRepresentation,
+                     parent, leaf.fileSystemRepresentation) != 0) {
+            wq_log(@"clone: rename failed for %@: %@", path, wq_errno(errno));
+            ok = NO;
+        }
+    }
+    if (!ok) unlinkat(parent, temp.fileSystemRepresentation, 0);
+    if (ok && fsync(parent) != 0) {
+        // 目录 fsync 只是崩溃一致性上的锦上添花，失败不影响内容。
+        wq_log(@"clone: parent fsync skipped for %@ (%@)", path, wq_errno(errno));
+    }
+    close(in);
+    close(parent);
+    if (!ok) {
+        wq_log(@"clone: commit failed for %@: %@", path, wq_errno(errno));
+        return -1;
+    }
+    return 1;
+}
+
+BOOL wq_truncate_if_unchanged_without_backup(NSString *path, NSDictionary *expected, NSString **errorText)
+{
+    WQMutation mutation;
+    if (!wq_mutation_open(path, expected, &mutation, O_RDWR, errorText)) return NO;
+    BOOL ok = lseek(mutation.fd, 0, SEEK_SET) >= 0 && ftruncate(mutation.fd, 0) == 0;
+    if (!ok) {
+        if (errorText) *errorText = wq_errno(errno);
+    } else if (!wq_mutation_current(path, &mutation, NO, errorText)) {
+        ok = NO;
+    }
+    close(mutation.fd);
+    mutation.fd = -1;
+    wq_mutation_close(&mutation);
+    return ok;
+}
+
 BOOL wq_write_if_unchanged(NSString *path, NSData *data, NSDictionary *expected, NSString **errorText)
 {
     return wq_write_checked(path, data, expected, nil, NO, errorText);

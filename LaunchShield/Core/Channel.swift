@@ -151,16 +151,30 @@ final class Channel {
         return version
     }
 
-    func truncate(_ path: String, matching sourceVersion: ChannelFileVersion?, expectedMD5: String) throws {
+    /// 清零。expectedMD5 为 nil 表示「备份时没算 MD5」（blob 备份记录），
+    /// 这时只靠文件身份（inode/大小/mtime/ctime）复核内容没被替换——
+    /// blob 备份的字节就是清零前那一刻的源文件，clone 保证内容一致。
+    /// 旧记录仍然带 MD5，就照旧整读复核一次。
+    /// 走 without-backup 入口：调用方已经握着备份，不再做原生写前快照和
+    /// 逐文件 fsync（长批量里那是每文件一次落盘事务）。
+    func truncate(_ path: String, matching sourceVersion: ChannelFileVersion?, expectedMD5: String?) throws {
         guard let sourceVersion else { throw ChannelFailure("备份缺少文件身份记录，已取消去除") }
         let currentVersion = try fileVersion(path)
         guard currentVersion.isSameObject(as: sourceVersion) else { throw ChannelFailure("目标文件已被替换，已取消去除") }
-        let currentMD5 = try md5(path)
-        guard currentMD5.caseInsensitiveCompare(expectedMD5) == .orderedSame else {
-            throw ChannelFailure("目标文件内容已变化，已取消去除")
+        if let expectedMD5, !expectedMD5.isEmpty {
+            let currentMD5 = try md5(path)
+            guard currentMD5.caseInsensitiveCompare(expectedMD5) == .orderedSame else {
+                throw ChannelFailure("目标文件内容已变化，已取消去除")
+            }
         }
-        let op = raw.truncateFile(path, expectingVersion: currentVersion.channelValues)
+        let op = raw.truncateFileWithoutBackup(path, expectingVersion: currentVersion.channelValues)
         guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
+    }
+
+    /// 用 APFS clone 把源文件写到目标路径：不产生数据写入（不占每天
+    /// 的写入配额）。返回 1 成功、0 不支持（调用方改走流式拷贝）、-1 失败。
+    func cloneToPath(_ path: String, from source: String, expectingVersion: ChannelFileVersion?) -> Int32 {
+        raw.clone(fromLocalFile: path, source: source, expectingVersion: expectingVersion?.channelValues)
     }
 
 

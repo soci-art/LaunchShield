@@ -474,6 +474,18 @@ final class AppState: ObservableObject {
     @Published var launchHackUploadResultUncertain = UserDefaults.standard.bool(forKey: "ls.launchHackUploadResultUncertain")
     @Published var splash: SplashResolution?
     @Published var isBusy = false
+    /// 今天的写入额度用完时，弹窗给用户一个显式放行入口。
+    @Published var offerBudgetOverride = false
+
+    /// 用户显式放行当天写入额度，并立刻接着清剩下的。
+    func continueAfterBudgetOverride() {
+        offerBudgetOverride = false
+        WriteBudget.overrideToday()
+        log("用户放行当天写入额度：继续去除剩下的文件", .notice)
+        if restoredPendingCount > 0 || !scanTargets.isEmpty {
+            clearAllAfterScan()
+        }
+    }
 
     /// 进后台时把 MCM 容器租约放掉。长任务跨几十个容器会把租约攒起来，
     /// 挂起时仍持有容器锁，RunningBoard 会以 0xDEAD10CC 杀掉进程；批量任务
@@ -2391,6 +2403,15 @@ final class AppState: ObservableObject {
                     let delta = max(0, afterMB - lastMemorySampleMB)
                     lastMemorySampleMB = afterMB
                     self.log("清零检查点：\(index)/\(targets.count)，\(self.residentMB())，较上次 +\(delta) MB/20，交还 \(max(0, beforeMB - afterMB)) MB", .info)
+                    // 写入配额：iOS 对单 App 每天有写入上限，撞线会被系统杀掉。
+                    // 到线只在文件边界暂停，清单留着，用户可以在弹窗里放行。
+                    if WriteBudget.exhausted {
+                        paused = true
+                        self.persistPendingScan()
+                        self.restoredPendingCount = self.scanTargets.count
+                        self.log("今天的写入额度已用完：清零停在文件边界，点「继续去除」或放行额度后接着清", .warning)
+                        break
+                    }
                     if self.footprintMB() >= self.memoryGuardMB {
                         paused = true
                         self.persistPendingScan()
@@ -2479,7 +2500,7 @@ final class AppState: ObservableObject {
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
                         stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
-                        try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
+                        try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
                         memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {
@@ -2712,7 +2733,13 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    self.presentCompletionAlert("已暂停：内存接近单进程上限或系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    if WriteBudget.exhausted {
+                        self.offerBudgetOverride = true
+                    } else if self.longOperationExpired {
+                        self.presentCompletionAlert("已暂停：系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    } else {
+                        self.presentCompletionAlert("已暂停：内存接近单进程上限，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
+                    }
                 } else {
                     self.presentCompletionAlert(completionText + (recipesSaved ? "" : " 注意：本机守护记录保存失败，请检查存储空间并复查。"))
                 }
@@ -2811,6 +2838,11 @@ final class AppState: ObservableObject {
                             self.log("内存接近单进程上限：先停下，重新打开 App 后再点还原（游标已保存）", .warning)
                             break
                         }
+                    }
+                    if WriteBudget.exhausted {
+                        paused = true
+                        self.log("今天的写入额度已用完：还原停在文件边界，下次继续", .warning)
+                        break
                     }
                 }
                 let fileName = (record.relativePath as NSString).lastPathComponent
@@ -3303,7 +3335,7 @@ final class AppState: ObservableObject {
                         throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
                     }
                     // truncate 在写入前会再核对身份和 MD5，这里不重复整文件读。
-                    try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5)
+                    try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
                     var frozen = false
                     do {
                         self.freezePaceTick(&freezePace)
@@ -3739,7 +3771,9 @@ final class AppState: ObservableObject {
                                                            groupID: groupID,
                                                            channel: self.channel)
                 try self.store.registerBackup(record)
-                guard currentMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                // blob 记录没有摘要：这次备份前的 currentMD5 就是这次要复核的基准。
+                let expectedDigest = record.hasDigest ? record.md5 : currentMD5
+                guard currentMD5.caseInsensitiveCompare(expectedDigest) == .orderedSame else {
                     throw ChannelFailure("备份校验失败，未去除目标文件")
                 }
                 if wasImmutable { try self.channel.setImmutable(full, false) }
@@ -3749,10 +3783,10 @@ final class AppState: ObservableObject {
                     throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
                 }
                 let preWriteMD5 = try self.channel.md5(full)
-                guard preWriteMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                guard preWriteMD5.caseInsensitiveCompare(expectedDigest) == .orderedSame else {
                     throw ChannelFailure("备份后目标文件内容发生变化，已取消去除")
                 }
-                try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5)
+                try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
                 var frozen = false
                 var freezeFailure: String?
                 do {
@@ -3948,7 +3982,9 @@ final class AppState: ObservableObject {
                                                                groupID: recipe.groupID,
                                                                channel: self.channel)
                     try self.store.registerBackup(record)
-                    guard originalMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                    // 旧记录带摘要就照旧核对；blob 记录没算摘要，这一步由
+                    // 下面写前的 originalMD5 复核兜住。
+                    if record.hasDigest, originalMD5.caseInsensitiveCompare(record.md5) != .orderedSame {
                         throw ChannelFailure("备份后源文件内容发生变化，已取消重新去除")
                     }
                 }
@@ -4329,6 +4365,7 @@ final class AppState: ObservableObject {
                 if DatabaseFile.matches(relativePath: recipe.relativePath) { continue }
                 do {
                     let wasImmutable = self.channel.isImmutable(full)
+                    let preBackupDigest = try self.channel.md5(full)
                     let record = try self.backupManager.backup(path: full,
                                                                 relativePath: recipe.relativePath,
                                                                 bundleID: recipe.bundleID,
@@ -4346,10 +4383,11 @@ final class AppState: ObservableObject {
                             throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
                         }
                         let preWriteMD5 = try self.channel.md5(full)
-                        guard preWriteMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                        let expectedDigest = record.hasDigest ? record.md5 : preBackupDigest
+                        guard preWriteMD5.caseInsensitiveCompare(expectedDigest) == .orderedSame else {
                             throw ChannelFailure("备份后目标文件内容发生变化，已取消去除")
                         }
-                        try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5)
+                        try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
                         try self.channel.setImmutable(full, true)
                         guard self.channel.isImmutable(full) else { throw ChannelFailure("文件已去除，但冻结状态未能确认") }
                     } catch {
@@ -5008,7 +5046,7 @@ final class AppState: ObservableObject {
                 throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
             }
             // truncate 会在写入前再核对身份和 MD5，这里不重复整文件读。
-            try channel.truncate(file.path, matching: record.sourceVersion, expectedMD5: record.md5)
+            try channel.truncate(file.path, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
             var frozen = false
             do {
                 try channel.setImmutable(file.path, true)
