@@ -350,7 +350,12 @@ final class AppState: ObservableObject {
         log("已从排除白名单移除：\(bundleID)，该应用恢复正常处理", .notice)
     }
     /// 一键勾选选中的应用（批量扫描/清零的目标集）；为空时按单个目标走。
-    @Published var checkedIDs: Set<String> = []
+    @Published var checkedIDs: Set<String> = [] {
+        didSet {
+            // 勾选状态跨启动保留：重开 App 后仍然是上次勾选的那些应用。
+            UserDefaults.standard.set(Array(checkedIDs), forKey: "ls.checkedIDs")
+        }
+    }
     /// 最近一次扫描的识别数据（供上传攒指纹库用）。
     @Published var lastRecognition: [AppRecognition] = []
     /// 最近一次扫描跳过的已冻结 0 字节文件数（去重：不重复清零、不重复备份）。
@@ -573,6 +578,7 @@ final class AppState: ObservableObject {
             }
         }
         loadPendingScan()
+        checkedIDs = Set(UserDefaults.standard.stringArray(forKey: "ls.checkedIDs") ?? [])
     }
 
     /// 用户在全盘扫描确认卡上点了开始/先不：把答复递给底层等着的那条线。
@@ -1660,7 +1666,7 @@ final class AppState: ObservableObject {
         log("目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
     }
 
-    // MARK: - 一键勾选
+    // MARK: - 勾选范围
 
     var checkedContainers: [ContainerInfo] {
         containers.filter { checkedIDs.contains($0.bundleID) && !isWhitelisted($0.bundleID) }
@@ -1956,11 +1962,6 @@ final class AppState: ObservableObject {
         "com.apple.facetime", "com.apple.home",
     ]
 
-    var allUserAppsChecked: Bool {
-        let userApps = containers.filter { !Self.isSystemApp($0) && Self.isMainApp($0) && !$0.isGame && !isWhitelisted($0.bundleID) }
-        return !userApps.isEmpty && userApps.allSatisfy { checkedIDs.contains($0.bundleID) }
-    }
-
     /// 一键勾选：把用户安装的应用全勾上（游戏除外，系统应用不算）；
     /// 已经全勾上时再点一次就是全部取消。
     /// 手动勾选：在应用列表里逐个勾上/取消（可勾多个）。
@@ -1979,38 +1980,7 @@ final class AppState: ObservableObject {
         scanTargets = []
     }
 
-    func toggleCheckAllUserApps() {
-        guard requireChannel() else { return }
-        if containers.isEmpty {
-            alertText = "应用列表还没读到，稍等一下再点。"
-            refreshContainers()
-            return
-        }
-        if allUserAppsChecked {
-            checkedIDs = []
-            beforeSnapshots = [:]
-            afterSnapshots = [:]
-            candidates = []
-            selectedCandidatePaths = []
-            log("一键勾选已取消，回到单个目标", .notice)
-            alertText = "已取消一键勾选，现在按单个目标应用处理。"
-            return
-        }
-        let userApps = containers.filter { !Self.isSystemApp($0) && Self.isMainApp($0) && !$0.isGame && !isWhitelisted($0.bundleID) }
-        let games = containers.filter { !Self.isSystemApp($0) && Self.isMainApp($0) && $0.isGame }
-        guard !userApps.isEmpty else {
-            alertText = "当前没有可勾选的应用（可能都已加入排除白名单）。"
-            return
-        }
-        checkedIDs = Set(userApps.map { $0.bundleID })
-        beforeSnapshots = [:]
-        afterSnapshots = [:]
-        candidates = []
-        selectedCandidatePaths = []
-        scanTargets = []
-        log("一键勾选：勾上 \(userApps.count) 个应用，跳过游戏 \(games.count) 个", .notice)
-        alertText = "已勾选 \(userApps.count) 个应用（游戏除外）。点「扫描」会一起扫，点「开始去除广告」会一起清。"
-    }
+}
 
     // MARK: - Scan and batch clear
 
@@ -2026,7 +1996,7 @@ final class AppState: ObservableObject {
                 return
             }
         } else if !targetChosen {
-            alertText = "先选一个应用，或者点「一键勾选」，再扫描。"
+            alertText = "先选一个应用，或用「手动勾选」选应用，再扫描。"
             return
         } else if isWhitelisted(target.bundleID) {
             alertText = "当前目标应用已加入排除白名单，LaunchShield 不会对它执行任何操作。"
@@ -3076,7 +3046,7 @@ final class AppState: ObservableObject {
         guard requireChannel() else { return }
         let scope = findAdScope
         guard !scope.isEmpty else {
-            alertText = "先选一个目标应用，或先用一键勾选。"
+            alertText = "先选一个目标应用，或用「手动勾选」选应用。"
             return
         }
         if !before && beforeSnapshots.isEmpty {
@@ -3444,7 +3414,7 @@ final class AppState: ObservableObject {
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         guard checkedIDs.isEmpty, targetChosen else {
-            alertText = "这一步只对单个应用用：先取消一键勾选，只选一个应用。"
+            alertText = "这一步只对单个应用用：先在「手动勾选」里只留一个应用。"
             return
         }
         guard let info = containers.first(where: { $0.bundleID == target.bundleID }) ?? channel.container(for: target.bundleID) else {

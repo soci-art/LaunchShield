@@ -694,16 +694,9 @@ struct ContentView: View {
                 }
             }
             Divider().overlay(Color.primaryText.opacity(0.07))
-            // 勾选拆成左右两个框（Grace 2026-11-29 定，渲染图先行）：
-            // 左边一键勾选（全勾上后再点变取消），右边手动勾选
-            // （打开应用列表自己勾）。原来是一条整宽的批量选择按钮。
-            HStack(spacing: 10) {
-                smallButton(state.allUserAppsChecked ? "取消一键勾选" : "一键勾选", symbol: "checklist") {
-                    if requireSign() { state.toggleCheckAllUserApps() }
-                }
-                smallButton("手动勾选", symbol: "list.bullet") {
-                    if requireSign() { showCheckPicker = true }
-                }
+            // 只保留手动勾选：打开应用列表逐个勾上；勾选状态跨启动保留。
+            smallButton("手动勾选", symbol: "list.bullet") {
+                if requireSign() { showCheckPicker = true }
             }
             Button {
                 if state.checkedIDs.count >= 2 {
