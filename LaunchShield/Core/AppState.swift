@@ -2420,6 +2420,8 @@ final class AppState: ObservableObject {
                         // 备份和配方都记准这个根，之后定位才不会找错地方。
                         let located = location(of: targetFile, ownerID: ownerID)
                         stage = "备份"
+                        let memSample = index % 50 == 0
+                        let memBeforeBackup = memSample ? self.footprintMB() : 0
                         let backupStarted = Date().timeIntervalSince1970
                         // 单个文件的工作包在自己的 autorelease pool 里：
                         // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
@@ -2434,7 +2436,9 @@ final class AppState: ObservableObject {
                                                           channel: self.channel)
                         }
                         stage = "登记"
+                        let memAfterBackup = memSample ? self.footprintMB() : 0
                         try self.store.registerBackup(record)
+                        let memAfterRegister = memSample ? self.footprintMB() : 0
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
                         newBackups.append(record)
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
@@ -2462,6 +2466,10 @@ final class AppState: ObservableObject {
                         let truncateStarted = Date().timeIntervalSince1970
                         try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
+                        if memSample {
+                            let memAfterTruncate = self.footprintMB()
+                            self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
+                        }
                         done += 1
                         self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
