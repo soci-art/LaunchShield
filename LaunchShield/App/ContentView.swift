@@ -245,8 +245,10 @@ struct ContentView: View {
             } else if showClearConfirm {
                 AppDialog(icon: "shield",
                           title: "确定要去除这些素材吗？",
-                          message: "请先完全退出目标应用（上滑关闭）。每个文件都会先备份，任何一步失败就停下，并告诉你停在哪个文件。",
-                          actions: [AppDialogAction(title: "先备份，再开始去除广告", style: .destructive) {
+                          message: state.fastMode
+                              ? "极速模式已开启：不会备份，直接校验、截断并冻结；清掉的文件无法还原。请先完全退出目标应用（上滑关闭）。"
+                              : "请先完全退出目标应用（上滑关闭）。每个文件都会先备份，任何一步失败就停下，并告诉你停在哪个文件。",
+                          actions: [AppDialogAction(title: state.fastMode ? "开始去除（不备份）" : "先备份，再开始去除广告", style: .destructive) {
                               showClearConfirm = false
                               state.clearAllAfterScan()
                           }],

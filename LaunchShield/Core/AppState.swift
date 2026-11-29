@@ -2376,11 +2376,17 @@ final class AppState: ObservableObject {
         busyText = "去除中 \(targets.count) 个文件…"
         workProgress = WorkProgress(label: "去除中", done: 0,
                                     total: targets.count, detail: nil)
-        log("开始清零：\(targets.count) 个文件，逐个先备份再截断", .notice)
+        log(fastMode ? "开始清零（极速模式）：\(targets.count) 个文件，逐个校验、截断并冻结" : "开始清零：\(targets.count) 个文件，逐个先备份再截断", .notice)
         beginLongOperation("批量清零")
 
         work.async {
             self.reportWorkProgress(label: "去除中", done: 0, total: targets.count)
+            if self.footprintMB() >= self.memoryGuardMB {
+                for _ in 0..<3 {
+                    _ = malloc_zone_pressure_relief(nil, 0)
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
             var done = 0
             var frozenCount = 0
             var freezeFailureCount = 0
@@ -2598,7 +2604,9 @@ final class AppState: ObservableObject {
                     }
                     // 已经是 0 字节且原本未冻结的文件不做额外冻结，避免制造没有守护记录的锁。
                     if self.footprintMB() >= self.memoryGuardMB {
-                        deferredFreeze.append(targetFile.path)
+                        if !self.channel.isImmutable(targetFile.path) {
+                            deferredFreeze.append(targetFile.path)
+                        }
                     } else if size > 0 || wasImmutable {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
@@ -2751,6 +2759,7 @@ final class AppState: ObservableObject {
                 if !deferredFreeze.isEmpty {
                     var stillDeferred: [String] = []
                     for path in deferredFreeze {
+                        if self.channel.isImmutable(path) { continue }
                         if self.footprintMB() >= self.memoryGuardMB {
                             stillDeferred.append(path)
                             continue
@@ -2765,8 +2774,19 @@ final class AppState: ObservableObject {
                     if stillDeferred.isEmpty {
                         self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
                     } else {
-                        UserDefaults.standard.set(stillDeferred, forKey: "ls.deferredFreeze")
-                        self.log("还有 \(stillDeferred.count) 个文件没冻上，下次清零会先补冻", .warning)
+                        var attempts = (UserDefaults.standard.dictionary(forKey: "ls.deferredFreezeAttempts") as? [String: Int]) ?? [:]
+                        for path in stillDeferred { attempts[path, default: 0] += 1 }
+                        let giveUp = stillDeferred.filter { (attempts[$0] ?? 0) >= 3 }
+                        let keep = stillDeferred.filter { (attempts[$0] ?? 0) < 3 }
+                        for path in giveUp { attempts.removeValue(forKey: path) }
+                        UserDefaults.standard.set(keep, forKey: "ls.deferredFreeze")
+                        UserDefaults.standard.set(attempts, forKey: "ls.deferredFreezeAttempts")
+                        if !giveUp.isEmpty {
+                            self.log("这些文件重试 3 次仍冻不上，已停止重试：\(giveUp.prefix(8).joined(separator: "；"))", .warning)
+                        }
+                        if !keep.isEmpty {
+                            self.log("还有 \(keep.count) 个文件没冻上，下次清零会再补冻", .warning)
+                        }
                     }
                 }
                 if paused {

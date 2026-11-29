@@ -304,16 +304,19 @@ enum WriteBudget {
         lock.lock()
         defer { lock.unlock() }
         rollIfNeeded()
-        UserDefaults.standard.set(UserDefaults.standard.string(forKey: "ls.writeBudgetDay"),
-                                  forKey: "ls.writeBudgetOverrideDay")
-    }
+        let used = UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes")
+        UserDefaults.standard.set(used + 512 * 1024 * 1024, forKey: "ls.writeBudgetOverrideBytes")
+        UserDefaults.standard.set(UserDefaults.standard.string(forKey: "ls.writeBudgetDay"), forKey: "ls.writeBudgetOverrideDay")
+    }}
 
     static var exhausted: Bool {
         lock.lock()
         defer { lock.unlock() }
         rollIfNeeded()
         let day = UserDefaults.standard.string(forKey: "ls.writeBudgetDay")
-        if UserDefaults.standard.string(forKey: "ls.writeBudgetOverrideDay") == day { return false }
+        if UserDefaults.standard.string(forKey: "ls.writeBudgetOverrideDay") == day {
+            return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= UserDefaults.standard.integer(forKey: "ls.writeBudgetOverrideBytes")
+        }
         return UserDefaults.standard.integer(forKey: "ls.writeBudgetBytes") >= dailyLimit
     }
 }
