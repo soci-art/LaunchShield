@@ -1433,6 +1433,7 @@ final class AppState: ObservableObject {
             let groups = self.channel.groupContainers()
             DispatchQueue.main.async {
                 self.containers = list
+                self.applyStoreGenres()
                 self.groupContainers = groups
                 self.didLoadContainers = true
                 self.log("诊断[容器] 刷新完成：应用容器 \(list.count) 个，共享组容器 \(groups.count) 个")
@@ -1485,7 +1486,8 @@ final class AppState: ObservableObject {
                     cached += 1
                     shownFromCache.insert(info.bundleID)
                 }
-                if self.iconProvider.iconNeedsFetch(bundleID: info.bundleID) {
+                if self.iconProvider.iconNeedsFetch(bundleID: info.bundleID)
+                    || self.iconProvider.genreNeedsFetch(bundleID: info.bundleID) {
                     pending.append(info)
                 }
             }
@@ -1508,6 +1510,23 @@ final class AppState: ObservableObject {
                 // 第 91 条：只留一行汇总；没找到的名单不再整串写进
                 // 日志（哪个没图标看列表里的占位图样就知道）。
                 self.log("应用图标：\(targets.count) 个应用，读到 \(cached + newFetched) 个（缓存 \(cached)、新取 \(newFetched)、过期刷新 \(refreshed)），没找到 \(missing.count) 个", .info)
+            }
+            DispatchQueue.main.async {
+                self.applyStoreGenres()
+                let games = self.containers.filter { $0.isGame && !Self.isSystemApp($0) }.count
+                self.log("应用分类：识别到 \(games) 个游戏", .info)
+            }
+        }
+    }
+
+    /// 把商店目录拿到的分类并进容器列表。图标查询本来就按 Bundle ID
+    /// 批量查商店，同一次返回里的 primaryGenreName 直接拿来判游戏；
+    /// LaunchServices 已有分类的保持原样，不覆盖。
+    func applyStoreGenres() {
+        guard !containers.isEmpty else { return }
+        for index in containers.indices where containers[index].category.isEmpty {
+            if let genre = iconProvider.genre(for: containers[index].bundleID), !genre.isEmpty {
+                containers[index].category = genre
             }
         }
     }

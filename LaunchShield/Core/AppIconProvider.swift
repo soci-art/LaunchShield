@@ -65,6 +65,14 @@ final class AppIconProvider {
     private var storeChecks: [String: TimeInterval] = [:]
     private var storeChecksLoaded = false
 
+    /// bundleID -> 商店分类（primaryGenreName，例如 Games）。和图标同一次
+    /// lookup 顺带拿回来，用来识别游戏；不额外发请求。
+    private var genres: [String: String] = [:]
+    private var genresLoaded = false
+    private var genresDirty = false
+    /// 分类查询在图标队列、读取在主线（applyStoreGenres），用递归锁串起来。
+    private let genreLock = NSRecursiveLock()
+
     // MARK: - 落盘缓存
 
     private var cacheDir: URL {
@@ -95,6 +103,58 @@ final class AppIconProvider {
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Double] else { return }
         storeChecks = dict
+    }
+
+    private var genresURL: URL {
+        cacheDir.appendingPathComponent("app-genres.json")
+    }
+
+    private func loadGenresIfNeeded() {
+        genreLock.lock()
+        defer { genreLock.unlock() }
+        guard !genresLoaded else { return }
+        genresLoaded = true
+        guard let data = try? Data(contentsOf: genresURL),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return }
+        genres = dict
+    }
+
+    private func saveGenresIfNeeded() {
+        genreLock.lock()
+        defer { genreLock.unlock() }
+        guard genresDirty else { return }
+        genresDirty = false
+        if let data = try? JSONSerialization.data(withJSONObject: genres) {
+            try? data.write(to: genresURL, options: .atomic)
+        }
+    }
+
+    /// 已查到的商店分类；还没查到就是 nil。
+    func genre(for bundleID: String) -> String? {
+        genreLock.lock()
+        defer { genreLock.unlock() }
+        loadGenresIfNeeded()
+        return genres[bundleID]
+    }
+
+    private func setGenre(_ name: String, for bundleID: String) {
+        genreLock.lock()
+        defer { genreLock.unlock() }
+        loadGenresIfNeeded()
+        guard genres[bundleID] == nil else { return }
+        genres[bundleID] = name
+        genresDirty = true
+    }
+
+    /// 分类还没拿到、且上次查询已过期（或从没查过）时才需要再去商店。
+    func genreNeedsFetch(bundleID: String) -> Bool {
+        genreLock.lock()
+        defer { genreLock.unlock() }
+        loadGenresIfNeeded()
+        loadStoreChecksIfNeeded()
+        if genres[bundleID] != nil { return false }
+        guard let last = storeChecks[bundleID] else { return true }
+        return Date().timeIntervalSince1970 - last >= Self.freshnessDays * 86_400
     }
 
     private func recordStoreCheck(_ bundleID: String) {
@@ -179,6 +239,7 @@ final class AppIconProvider {
     /// 下一个地区补查。返回 Bundle ID -> 官方图地址；结果条目自带
     /// bundleId，只收被问到的 ID，不会串到别的 App 上。
     private func lookupArtworkURLs(bundleIDs: [String]) -> [String: String] {
+        loadGenresIfNeeded()
         let preferred = Locale.current.region?.identifier.lowercased() ?? "us"
         var regions = [preferred, "cn", "us", "kr"]
         var seen = Set<String>()
@@ -202,14 +263,23 @@ final class AppIconProvider {
                   let results = root["results"] as? [[String: Any]] else { continue }
             for entry in results {
                 guard let bid = entry["bundleId"] as? String,
-                      remaining.contains(bid), found[bid] == nil,
-                      let art = (entry["artworkUrl512"] as? String)
-                        ?? (entry["artworkUrl100"] as? String)
-                        ?? (entry["artworkUrl60"] as? String) else { continue }
+                      remaining.contains(bid), found[bid] == nil else { continue }
+                // 同一次 lookup 顺带把商店分类记下来：图标查询一直就在跑，
+                // 游戏识别复用它，不额外增加请求。
+                if let name = entry["primaryGenreName"] as? String, !name.isEmpty {
+                    setGenre(name, for: bid)
+                } else if let gid = entry["primaryGenreId"] as? Int, gid == 6014 {
+                    setGenre("Games", for: bid)
+                }
+                let art = (entry["artworkUrl512"] as? String)
+                    ?? (entry["artworkUrl100"] as? String)
+                    ?? (entry["artworkUrl60"] as? String)
+                guard let art else { continue }
                 found[bid] = art
             }
             remaining = remaining.filter { found[$0] == nil }
         }
+        saveGenresIfNeeded()
         return found
     }
 
