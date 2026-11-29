@@ -2360,6 +2360,7 @@ final class AppState: ObservableObject {
     /// onlyGroup 不为空时只处理该组的待处理素材（LaunchHack 页内
     /// 「去除选中的广告」只处理用户标记的那组），主页扫描到的不动。
     private func performClear(onlyGroup: String? = nil) {
+        let useFastMode = self.fastMode
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         let source = onlyGroup == nil ? scanTargets : scanTargets.filter { $0.group == onlyGroup }
@@ -2506,7 +2507,7 @@ final class AppState: ObservableObject {
                         // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
                         // 前池子不排空，Foundation 桥接对象会按文件累积。
                         let record: BackupRecord
-                        if self.fastMode {
+                        if useFastMode {
                             // 极速模式：不备份，只留一条当场抓到身份的记录，
                             // 后面的写前复查和截断都用它核对，不清就不产生任何副本。
                             var fast = BackupRecord(id: UUID(), bundleID: ownerID,
@@ -2538,21 +2539,21 @@ final class AppState: ObservableObject {
                                                               channel: self.channel)
                             }
                         }
-                        stage = self.fastMode ? "检查" : "登记"
+                        stage = useFastMode ? "检查" : "登记"
                         let memAfterBackup = memSample ? self.footprintMB() : 0
-                        if !self.fastMode {
+                        if !useFastMode {
                             try self.store.registerBackup(record)
                         }
                         let memAfterRegister = memSample ? self.footprintMB() : 0
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
-                        if !self.fastMode { newBackups.append(record) }
+                        if !useFastMode { newBackups.append(record) }
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
                         // 这里只复查文件身份（inode/大小/时间），不再把整份
                         // 素材重算一遍 MD5——大视频上这一遍就是几十 MB 的读。
                         // 极速模式下这三步已经由原生的那一次调用做完（同一把
                         // 文件锁里校验、截断、冻结），再查一次反而会因为文件已被
                         // 截断而误判成「发生了变化」。
-                        if !self.fastMode {
+                        if !useFastMode {
                             let postBackupVersion = try self.channel.fileVersion(targetFile.path)
                             guard let sourceVersion = record.sourceVersion,
                                   postBackupVersion.isSameObject(as: sourceVersion) else {
@@ -2574,7 +2575,7 @@ final class AppState: ObservableObject {
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
                         stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
-                        if !self.fastMode {
+                        if !useFastMode {
                             try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5.isEmpty ? nil : record.md5)
                         }
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
@@ -2653,7 +2654,7 @@ final class AppState: ObservableObject {
                     // 极速模式是一次调用「校验＋截断＋冻结」：截断成功、冻结失败时
                     // 文件已经变 0 字节又没有备份，如果这里不登记配方，它就变成
                     // 「清过但没人守」。所以只要文件已经是 0 字节，就补一条配方。
-                    if self.fastMode, fastLocation.isKnown,
+                    if useFastMode, fastLocation.isKnown,
                        let now = self.channel.item(at: targetFile.path), now.size == 0 {
                         newRecipes.append(Recipe(id: UUID(),
                                                  bundleID: fastOwnerID,
@@ -4448,6 +4449,7 @@ final class AppState: ObservableObject {
     /// 一键冻结已复发文件：把所有又变大的配方文件重新备份、清零、冻结。
     /// 光冻不清空等于把广告内容锁在里面，所以顺序是先备份、清零、再冻。
     func refreezeRelapsed() {
+        let useFastMode = self.fastMode
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         let targets = recipes.filter {
@@ -4472,7 +4474,7 @@ final class AppState: ObservableObject {
                 let full = RecipeEngine.fullPath(recipe, container: root)
                 guard let item = self.channel.item(at: full), !item.isDirectory, !item.isSymlink, item.size > 0 else { continue }
                 if DatabaseFile.matches(relativePath: recipe.relativePath) { continue }
-                if self.fastMode {
+                if useFastMode {
                     let wasImmutable = self.channel.isImmutable(full)
                     do {
                         if wasImmutable { try self.channel.setImmutable(full, false) }
@@ -4483,7 +4485,7 @@ final class AppState: ObservableObject {
                         done += 1
                         self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
                     } catch {
-                        if wasImmutable { try? self.channel.setImmutable(full, true) }
+                        try? self.channel.setImmutable(full, true)
                         self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
                     }
                     continue
@@ -5132,6 +5134,7 @@ final class AppState: ObservableObject {
     private func autoClearFile(_ file: TargetFile, source: String,
                                newBackups: inout [BackupRecord], newRecipes: inout [Recipe],
                                newGuards: inout [DirectoryGuard]) -> Bool {
+        let useFastMode = fastMode
         if isWhitelisted(file.bundleID) { return false }
         if DatabaseFile.matches(relativePath: file.relativePath) { return false }
         let ownerID = file.bundleID.isEmpty ? LocalADBlockRule.dynamicSplashBundleID : file.bundleID
@@ -5148,7 +5151,7 @@ final class AppState: ObservableObject {
         }
         let wasImmutable = channel.isImmutable(file.path)
         let located = locateFile(path: file.path, relativePath: file.relativePath, ownerID: ownerID)
-        if fastMode {
+        if useFastMode {
             do {
                 if wasImmutable { try channel.setImmutable(file.path, false) }
                 guard let version = try? channel.fileVersion(file.path) else {
@@ -5164,7 +5167,7 @@ final class AppState: ObservableObject {
                 }
                 return true
             } catch {
-                if wasImmutable { try? channel.setImmutable(file.path, true) }
+                try? channel.setImmutable(file.path, true)
                 log("极速补扫失败：\(file.relativePath)：\(error.localizedDescription)", .warning)
                 return false
             }
