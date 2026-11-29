@@ -2362,6 +2362,10 @@ final class AppState: ObservableObject {
                 }
                 self.reportWorkProgress(label: "去除中", done: index, total: targets.count)
                 if index > 0, index % 50 == 0 {
+                    // 长批量里 malloc 释放的页不会自动还给系统，footprint 会随
+                    // 文件数线性涨；每 50 个把闲置页交还，内存只跟活跃对象有关，
+                    // 上万个文件也不会撞单进程上限。
+                    _ = malloc_zone_pressure_relief(nil, 0)
                     self.log("清零检查点：\(index)/\(targets.count)，常驻 \(self.residentMB()) MB", .info)
                     if self.footprintMB() >= 2200 {
                         paused = true
@@ -2724,6 +2728,7 @@ final class AppState: ObservableObject {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
                     if processed % 200 == 0 {
+                        _ = malloc_zone_pressure_relief(nil, 0)
                         self.log("还原检查点：\(processed)/\(records.count)，常驻 \(self.residentMB()) MB", .info)
                         if self.footprintMB() >= 2200 {
                             paused = true
