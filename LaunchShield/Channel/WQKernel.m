@@ -325,8 +325,13 @@ BOOL wq_kernel_start(void)
         // Pages that were written but never verified still hold the bogus
         // pointer in their pcb. Stage 1 is over and the system is quiet now,
         // so retry every one of them before the process can be killed.
+        CFAbsoluteTime restoreStarted = CFAbsoluteTimeGetCurrent();
         int repaired = kexploit_repair_poison();
         int restored = kexploit_filter_armed() ? kexploit_filter_set(0) : 0;
+        double restoreSeconds = CFAbsoluteTimeGetCurrent() - restoreStarted;
+        if (restoreSeconds > 20) {
+            wq_log(@"kernel: icmp6 restore took %.1f s; the window was not answering (capped at 32 race rounds per read)", restoreSeconds);
+        }
         @synchronized (wq_kernel_lock()) {
             gKernelQuiesced = (restored == 0);
         }
