@@ -227,6 +227,71 @@ final class AppState: ObservableObject {
         let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         return major != 17 && major != 18
     }
+
+    /// 强制更新锁（Grace 2026-11-30 定，三条线都生效，各查各线）：
+    /// 打开和每次回前台都要先联网确认版本——查到新版锁全功能、
+    /// 只放行「应用更新」；查不到也锁，确认是最新版才放行。
+    enum VersionGate: Equatable {
+        case off                    // 预留（当前三条线都启用）
+        case checking               // 正在确认版本
+        case open                   // 已确认是最新版
+        case lockedUpdate(String)   // 有新版（值是远端版本字样）
+        case lockedUnverified       // 查不到，没确认成
+    }
+
+    @Published private(set) var versionGate: VersionGate = .checking
+
+    /// 锁着的时候，界面除「应用更新」外全部不可操作
+    /// （和版本不对应置灰同款，ContentView 共用这一个判断）。
+    var forceLocked: Bool {
+        switch versionGate {
+        case .checking, .lockedUpdate, .lockedUnverified: return true
+        case .off, .open: return false
+        }
+    }
+
+    private var versionGateInFlight = false
+
+    /// 跑一次版本确认：启动和每次回前台都跑，查的过程中界面是锁的。
+    /// 查到新版顺手把下载地址备好，「应用更新」里能直接下载。
+    func runVersionGate() {
+        guard !versionGateInFlight else { return }
+        versionGateInFlight = true
+        versionGate = .checking
+        GitHubUpdate.fetchLatest { [weak self] info, _ in
+            guard let self else { return }
+            self.versionGateInFlight = false
+            guard let info else {
+                self.versionGate = .lockedUnverified
+                self.stopForegroundRecurrenceMonitor()
+                self.log("版本确认失败：没连上，先锁定，联网后重新检查。", .warning)
+                return
+            }
+            self.handleAnnouncement(from: info)
+            let current = self.appVersionText.components(separatedBy: " ").first ?? "0.1.0"
+            let remoteBuildText = info.build.map { "构建 \($0)" } ?? "构建未知"
+            self.log("检测更新：\(Self.editionLabel(info)) \(info.version)（\(remoteBuildText)），当前 \(current)（构建 \(self.appBuildNumber)）", .info)
+            if Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
+                self.availableVersion = info.version
+                self.availableDownloadURL = info.downloadURL
+                self.updateStatus = "有新版本 \(Self.remoteVersionText(info, currentVersion: current))"
+                self.versionGate = .lockedUpdate(Self.remoteVersionText(info, currentVersion: current))
+                // 不是最新版，所有操作都暂停，包括守护（Grace 定）。
+                self.stopForegroundRecurrenceMonitor()
+            } else {
+                self.versionGate = .open
+                // 放行时把锁着期间停下的自动工作补上：启动补扫、
+                // 守护复查和前台复发监测都恢复。
+                if self.startupWorkDeferred {
+                    self.startupWorkDeferred = false
+                    self.runStartupWork()
+                }
+                if self.foregroundRecurrenceTimer == nil {
+                    self.startForegroundRecurrenceMonitor()
+                }
+            }
+        }
+    }
     /// 当前目标的容器路径（异步刷新缓存，界面读这个，不在渲染时现算）。
     @Published private(set) var targetPath: String?
     /// App 排除白名单：以 Bundle ID 为唯一标识，保存在本机。
@@ -840,6 +905,7 @@ final class AppState: ObservableObject {
         }
         loadMarks()
         runReminderChecks()
+        runVersionGate()
         log("LaunchShield \(appVersionText) 已启动", .info)
         log("已请求系统下次启动不使用界面快照（界面重影对策）", .info)
         log("系统 \(systemText)，设备 \(UIDevice.current.model)", .info)
@@ -965,12 +1031,26 @@ final class AppState: ObservableObject {
                 }
                 guard ok else { return }
                 self.refreshTargetPath()
-                self.refreshContainers {
-                    self.work.async { self.sweepAdDirectories(reason: "启动补扫") }
+                if self.forceLocked {
+                    // 强制更新锁：版本没确认放行之前，启动补扫
+                    // 和守护复查都先停着，放行时在版本确认那边补跑。
+                    self.startupWorkDeferred = true
+                    self.log("版本还没确认是最新版，启动补扫和守护复查先暂停。", .info)
+                } else {
+                    self.runStartupWork()
                 }
-                self.checkRecipes(silent: true)
             }
         }
+    }
+
+    private var startupWorkDeferred = false
+
+    /// 启动时自动跑的一轮：刷新容器后补扫一遍，再复查配方守护。
+    private func runStartupWork() {
+        refreshContainers {
+            self.work.async { self.sweepAdDirectories(reason: "启动补扫") }
+        }
+        checkRecipes(silent: true)
     }
 
     /// 刚重启完还剩多少秒才能启动内核链路（0 = 现在就能启动）。
@@ -1111,6 +1191,8 @@ final class AppState: ObservableObject {
     /// 主页「一键冻结已复发」按钮立刻跟着变，不用重扫、
     /// 不用重开 App。忙着处理文件时跳过这一轮，不打架。
     func startForegroundRecurrenceMonitor() {
+        // 强制更新锁着的时候守护也暂停，监测不启动。
+        guard !forceLocked else { return }
         stopForegroundRecurrenceMonitor()
         checkRecipes(silent: true)
         let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
