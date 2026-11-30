@@ -39,6 +39,9 @@ struct ContentView: View {
                         header
                             .disabled(state.editionMismatch || state.forceLocked)
                             .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                        authorCard
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         announcementEntry
                             .disabled(state.editionMismatch || state.forceLocked)
                             .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
@@ -339,6 +342,68 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Author card
+
+    /// 主页顶部「关于作者」卡（Grace 2026-11-30 定，渲染图已过目）：标题栏正下方
+    /// 第一张卡——作者、开源仓库链接（点整行打开仓库页）、开源免费声明，
+    /// 文案照她定的原文，不加别的字。
+    private var authorCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.accentWash.opacity(0.10))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.accentCyan)
+                }
+                Text("关于作者")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.primaryText)
+            }
+            .padding(.bottom, 6)
+            HStack(spacing: 0) {
+                Text("作者")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.secondaryText)
+                    .frame(width: 76, alignment: .leading)
+                Text("soci-art")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.primaryText)
+            }
+            .padding(.vertical, 9)
+            Divider().overlay(Color.primaryText.opacity(0.08))
+            Link(destination: URL(string: "https://github.com/soci-art/LaunchShield")!) {
+                HStack(spacing: 0) {
+                    Text("开源仓库")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color.secondaryText)
+                        .frame(width: 76, alignment: .leading)
+                    Text("github.com/soci-art/LaunchShield")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Color.accentCyan)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.secondaryText)
+                }
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }
+            Divider().overlay(Color.primaryText.opacity(0.08))
+            Text("此APP为开源项目，永久免费")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Color.primaryText)
+                .padding(.vertical, 9)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .panel(radius: 16)
     }
 
     /// 主界面顶部的通道标签：预发行 / 内核专用，正式版为 nil。
