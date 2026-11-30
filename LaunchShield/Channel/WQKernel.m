@@ -336,7 +336,9 @@ BOOL wq_kernel_start(void)
             gKernelQuiesced = (restored == 0);
         }
         if (restored != 0) {
-            wq_log(@"kernel: could not restore the icmp6 filter (code %d); the process is not safe to kill yet", restored);
+            // Not fatal: every socket whose field we wrote was leaked during
+            // stage 1, so nothing can free the bogus pointer at exit.
+            wq_log(@"kernel: could not restore the icmp6 pointer (code %d); the corrupted socket(s) were leaked, so quitting still does not reboot", restored);
         } else {
             wq_log(@"kernel: icmp6 filter restored right after the escape (%d leftover field(s) repaired); the process is safe to kill",
                    repaired);
@@ -363,7 +365,7 @@ BOOL wq_kernel_start(void)
         @synchronized (wq_kernel_lock()) {
             gKernelQuiesced = (restored == 0);
         }
-        wq_log(@"kernel: stage 2 failed; icmp6 restore code=%d, %d leftover field(s) repaired", restored, repaired);
+        wq_log(@"kernel: stage 2 failed; icmp6 restore code=%d, %d leftover field(s) repaired (the corrupted sockets were leaked in stage 1, so quitting does not reboot)", restored, repaired);
     }
     return active;
 }
