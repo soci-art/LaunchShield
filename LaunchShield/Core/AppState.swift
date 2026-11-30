@@ -796,9 +796,40 @@ final class AppState: ObservableObject {
 
     // MARK: - Startup
 
+    /// 上次会话是否在前台被中断（崩溃 / 系统重启 / 强制退出）。panic 报告
+    /// 只有在内核链路激活后才读得到，这条标记至少能让日志说清「上次不是正常退出」。
+    private var sessionMarkerURL: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent("LaunchShield", isDirectory: true)
+            .appendingPathComponent("session.state")
+    }
+
+    private func beginSessionTracking() {
+        if let data = try? Data(contentsOf: sessionMarkerURL),
+           let text = String(data: data, encoding: .utf8),
+           text.hasPrefix("foreground") {
+            log("上次运行是在前台被中断的（没有正常退到后台）：可能是崩溃、系统重启或被强制退出。系统 panic 报告要等内核链路启动成功后才会补读。", .warning)
+        }
+        try? FileManager.default.createDirectory(at: sessionMarkerURL.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? "foreground \(Date().timeIntervalSince1970)\n".write(to: sessionMarkerURL, atomically: true, encoding: .utf8)
+    }
+
+    /// 退到后台时标记成正常结束：这时内核链路已经把 icmp6 指针恢复过，
+    /// 被系统杀掉是安全的，下次启动不该再报「异常结束」。
+    func markSessionClean() {
+        try? "background \(Date().timeIntervalSince1970)\n".write(to: sessionMarkerURL, atomically: true, encoding: .utf8)
+    }
+
     func bootstrap() {
         guard !didBootstrap else { return }
         didBootstrap = true
+
+        beginSessionTracking()
+        // 旧构建成功的写入也会把写前快照留在 Documents/Backups 里（现在成功即删），
+        // 启动时顺手清掉两天以前的，别让它无限占空间。
+        DispatchQueue.global(qos: .utility).async { wq_purge_stale_backups(2) }
 
         recipes = store.file.recipes
         directoryGuards = store.file.directoryGuards
@@ -2400,6 +2431,15 @@ final class AppState: ObservableObject {
             var paused = false
             var lastMemorySampleMB = 0
             var deferredFreeze: [String] = []
+            // 逐文件的两条成功日志在几千个文件时会占满整个日志、把摘要挤掉，
+            // 这里按批合并成一行（失败照旧逐条记）。
+            var clearLogBatch: [String] = []
+            var freezeLogBatch = 0
+            func flushClearLog() {
+                guard let last = clearLogBatch.last else { return }
+                self.log("已清零 \(done) 个（最近：\(last)）", .success)
+                clearLogBatch.removeAll(keepingCapacity: true)
+            }
             if let carried = UserDefaults.standard.stringArray(forKey: "ls.deferredFreeze"), !carried.isEmpty {
                 deferredFreeze = carried
                 UserDefaults.standard.removeObject(forKey: "ls.deferredFreeze")
@@ -2584,7 +2624,8 @@ final class AppState: ObservableObject {
                             self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
                         }
                         done += 1
-                        self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
+                        clearLogBatch.append("\(targetFile.relativePath)（\(Format.bytes(size))）")
+                        if clearLogBatch.count >= 40 { flushClearLog() }
                         memAfterClearLog = memSample ? self.footprintMB() : 0
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
                         // 才登记，优量汇、穿山甲这些清完不进名单、守护巡不到。
@@ -2620,7 +2661,10 @@ final class AppState: ObservableObject {
                             try self.channel.setImmutable(targetFile.path, true)
                             guard self.channel.isImmutable(targetFile.path) else { throw ChannelFailure("冻结状态未能确认") }
                             frozenCount += 1
-                            self.log("已冻结：\(targetFile.relativePath)", .success)
+                            freezeLogBatch += 1
+                            if freezeLogBatch % 40 == 0 {
+                                self.log("已冻结 \(frozenCount) 个", .success)
+                            }
                             if memSample {
                                 let memAfterFreeze = self.footprintMB()
                                 self.log("阶段样本2：清零日志 +\(max(0, memAfterClearLog - memAfterTruncate)) MB，冻结 +\(max(0, memAfterFreeze - memAfterClearLog)) MB，整轮 +\(max(0, memAfterFreeze - memIterationStart)) MB", .info)
@@ -2738,6 +2782,10 @@ final class AppState: ObservableObject {
                 }
             }
 
+            flushClearLog()
+            if freezeLogBatch % 40 != 0 {
+                self.log("已冻结 \(frozenCount) 个", .success)
+            }
             DispatchQueue.main.async {
                 self.isBusy = false
                 self.busyText = ""

@@ -894,6 +894,28 @@ static BOOL wq_backup_fd(NSString *path, int fd, NSString *unitStamp, NSString *
     return ok;
 }
 
+// Removes snapshot units left behind by builds that never cleaned up after a
+// successful write (and any unit whose write was interrupted). Runs at launch,
+// off the main thread; age is measured on the stamp folder itself.
+void wq_purge_stale_backups(double maxAgeDays)
+{
+    NSString *root = wq_backup_root();
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:root error:nil];
+    if (!entries.count) return;
+    NSTimeInterval cutoff = NSDate.date.timeIntervalSince1970 - maxAgeDays * 24 * 60 * 60;
+    NSUInteger removed = 0;
+    for (NSString *name in entries) {
+        if (!WQBackupStampValid(name)) continue;
+        NSString *unit = [root stringByAppendingPathComponent:name];
+        struct stat st;
+        if (lstat(unit.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if ((NSTimeInterval)st.st_mtimespec.tv_sec > cutoff) continue;
+        if ([fm removeItemAtPath:unit error:nil]) removed++;
+    }
+    if (removed) wq_log(@"backup: dropped %lu stale snapshot unit(s) older than %.0f day(s)", (unsigned long)removed, maxAgeDays);
+}
+
 NSString *wq_backup_original_path(NSString *backupPath)
 {
     // Validate raw components before normalization, so traversal is never hidden.
@@ -1077,6 +1099,33 @@ static NSDictionary *wq_verified_saved_version(WQMutation *mutation, NSData *dat
     return wq_version_for_stat(&after);
 }
 
+// Drops one file's write-ahead snapshot after the write it protected has
+// succeeded. The unit folder (Backups/<stamp>) goes once it is empty, so a batch
+// sharing one stamp cleans up after its last file. Nothing pruned these before:
+// every clear/restore left a full copy behind for good.
+static void wq_backup_discard(NSString *backupPath)
+{
+    if (!backupPath.length) return;
+    NSString *root = WQCanonicalVarPath(wq_backup_root());
+    NSString *p = WQCanonicalVarPath(backupPath);
+    if (!root.length || !p.length) return;
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    if (![p hasPrefix:prefix]) return;
+    NSString *rest = [p substringFromIndex:prefix.length];
+    NSRange slash = [rest rangeOfString:@"/"];
+    if (slash.location == NSNotFound) return;
+    NSString *stamp = [rest substringToIndex:slash.location];
+    if (!WQBackupStampValid(stamp)) return;
+    unlink(p.fileSystemRepresentation);
+    NSString *unit = [root stringByAppendingPathComponent:stamp];
+    NSString *parent = [p stringByDeletingLastPathComponent];
+    while (parent.length > unit.length && [parent hasPrefix:[unit stringByAppendingString:@"/"]]) {
+        if (rmdir(parent.fileSystemRepresentation) != 0) return;   // not empty yet
+        parent = [parent stringByDeletingLastPathComponent];
+    }
+    rmdir(unit.fileSystemRepresentation);
+}
+
 static BOOL wq_mutation_finish(NSString *path, WQMutation *mutation, NSString *backup, BOOL ok,
                                NSString *failure, NSString **errorText, NSDictionary **savedVersion,
                                NSData *expectedData, NSDictionary<NSNumber *, NSData *> *expectedRuns)
@@ -1113,7 +1162,11 @@ static BOOL wq_mutation_finish(NSString *path, WQMutation *mutation, NSString *b
     }
     mutation->fd = -1;
     wq_mutation_close(mutation);
-    if (ok && savedVersion) *savedVersion = verifiedVersion;
+    if (ok) {
+        // The write it protected is on disk and verified: the copy is dead weight.
+        wq_backup_discard(backup);
+        if (savedVersion) *savedVersion = verifiedVersion;
+    }
     return ok;
 }
 

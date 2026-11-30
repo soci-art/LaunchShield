@@ -129,6 +129,8 @@ struct ContentView: View {
                 if wq_kernel_active() && !wq_kernel_quiesced() {
                     _ = wq_kernel_set_quiesced(true)
                 }
+                // 退到后台就记成「正常结束」：此时 icmp6 指针已恢复，被系统杀掉不算异常。
+                state.markSessionClean()
                 if phase == .background {
                     state.stopForegroundRecurrenceMonitor()
                     // 挂起时还握着 MCM 容器租约会被 RunningBoard 以 0xDEAD10CC
