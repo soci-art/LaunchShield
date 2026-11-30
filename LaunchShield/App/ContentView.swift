@@ -36,49 +36,51 @@ struct ContentView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 24) {
                         header
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         announcementEntry
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         tutorialEntry
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         if state.editionMismatch {
                             mismatchCard
+                        } else if state.forceLocked {
+                            versionGateCard
                         } else {
                             heroCard
                         }
                         targetCard
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         fastModeToggle
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         fullScanCards
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         flowSection
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         sourceSection
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         if !state.templateTargets.isEmpty {
                             templateSection
-                                .disabled(state.editionMismatch)
-                                .opacity(state.editionMismatch ? 0.45 : 1)
+                                .disabled(state.editionMismatch || state.forceLocked)
+                                .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         }
                         recipesSection
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         logSection
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         updateSection
                         footer
-                            .disabled(state.editionMismatch)
-                            .opacity(state.editionMismatch ? 0.45 : 1)
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
@@ -109,6 +111,8 @@ struct ContentView: View {
             // 发版时应用正开着的情况，靠这次补查才不会漏弹。
             if phase == .active {
                 state.recheckRemindersIfStale()
+                // 预发行强制更新锁：每次回前台都重新确认一次版本。
+                state.runVersionGate()
                 // 第 76 条：前台期间实时检测复发。
                 state.startForegroundRecurrenceMonitor()
             } else if phase == .background {
@@ -123,6 +127,9 @@ struct ContentView: View {
             // 第 76 条：刚打开 App 时 scenePhase 不一定触发
             // onChange，这里直接启动前台实时检测。
             state.startForegroundRecurrenceMonitor()
+            // 预发行强制更新锁：刚打开也确认一次（bootstrap 里
+            // 已经跑过，在飞的闸门会把这次挡掉，不会重复查）。
+            state.runVersionGate()
             // 版本与系统不对应：每次打开都弹一次窗指路，
             // 界面本身已经置灰，只剩「应用更新」能用。
             if state.editionMismatch {
@@ -338,6 +345,56 @@ struct ContentView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Color.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panel(radius: 16)
+    }
+
+    /// 预发行强制更新锁的说明卡：锁着的时候顶替状态大卡。
+    /// 卡本身不置灰——「重新检查」按钮要能点。
+    private var versionGateCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch state.versionGate {
+            case .checking:
+                Text("正在确认版本…")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.primaryText)
+                Text("预发行版每次打开都要先联网确认你用的是不是最新版，确认完才能用。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .lockedUpdate(let remote):
+                Text("有新版本，必须更新")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.primaryText)
+                Text("预发行版 \(remote) 已经发布，你现在用的是 \(state.appVersionText)。更新后才能继续使用。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("到下面「应用更新」里下载新版，分享出去签名装好，再打开就是新版了。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .lockedUnverified:
+                Text("还没确认是不是最新版")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.primaryText)
+                Text("预发行版必须联网确认版本，现在连不上。连上网后点「重新检查」，确认是最新版才能继续使用。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    state.runVersionGate()
+                } label: {
+                    Text("重新检查")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.accentCyan)
+                }
+                .buttonStyle(.plain)
+            default:
+                EmptyView()
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1296,6 +1353,10 @@ struct ContentView: View {
                         .foregroundStyle(Color.accentCyan)
                 }
                 .buttonStyle(.plain)
+                // 强制更新锁着的时候，「应用更新」卡里也只放行
+                // 检测更新这一条链，清缓存同样不能操作。
+                .disabled(state.forceLocked)
+                .opacity(state.forceLocked ? 0.45 : 1)
             }
         }
         .padding(20)
