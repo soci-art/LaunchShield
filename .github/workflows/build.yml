@@ -61,7 +61,7 @@ jobs:
           fi
           echo "version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$NEXT_BUILD" >> "$GITHUB_OUTPUT"
-          echo "IPA_NAME=LaunchShield-$NEXT_VERSION-unsigned.ipa" >> "$GITHUB_ENV"
+          echo "IPA_NAME=LaunchShield-$NEXT_VERSION-kernel-unsigned.ipa" >> "$GITHUB_ENV"
           echo "Next version: $NEXT_VERSION (build $NEXT_BUILD)"
 
       - name: Build app (unsigned)
