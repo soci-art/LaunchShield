@@ -326,22 +326,32 @@ BOOL wq_kernel_start(void)
         // pointer in their pcb. Stage 1 is over and the system is quiet now,
         // so retry every one of them before the process can be killed.
         CFAbsoluteTime restoreStarted = CFAbsoluteTimeGetCurrent();
+        BOOL armed = kexploit_filter_armed() != 0;
         int repaired = kexploit_repair_poison();
-        int restored = kexploit_filter_armed() ? kexploit_filter_set(0) : 0;
+        int restored = armed ? kexploit_filter_set(0) : 0;
+        int leaked = kexploit_leaked_count();
         double restoreSeconds = CFAbsoluteTimeGetCurrent() - restoreStarted;
         if (restoreSeconds > 20) {
             wq_log(@"kernel: icmp6 restore took %.1f s; the window was not answering (capped at 32 race rounds per read)", restoreSeconds);
         }
         @synchronized (wq_kernel_lock()) {
-            gKernelQuiesced = (restored == 0);
+            gKernelQuiesced = (restored == 0 && armed);
         }
-        if (restored != 0) {
-            // Not fatal: every socket whose field we wrote was leaked during
-            // stage 1, so nothing can free the bogus pointer at exit.
-            wq_log(@"kernel: could not restore the icmp6 pointer (code %d); the corrupted socket(s) were leaked, so quitting still does not reboot", restored);
+        if (!armed) {
+            // pe_v1 without a kept window cannot put the field back at all; the
+            // only thing that keeps a quit safe is the leak.
+            wq_log(@"kernel: this device never armed the icmp6 restore; %d corrupted socket(s) leaked, %d field(s) repaired", leaked, repaired);
+            if (leaked == 0) {
+                wq_log(@"kernel: WARNING no corrupted socket was leaked either; quitting may reboot this device");
+            }
+        } else if (restored != 0) {
+            wq_log(@"kernel: could not restore the icmp6 pointer (code %d); %d corrupted socket(s) leaked, %d field(s) repaired", restored, leaked, repaired);
+            if (leaked == 0 && repaired == 0) {
+                wq_log(@"kernel: WARNING nothing was put back and nothing was leaked; quitting may reboot this device");
+            }
         } else {
-            wq_log(@"kernel: icmp6 filter restored right after the escape (%d leftover field(s) repaired); the process is safe to kill",
-                   repaired);
+            wq_log(@"kernel: icmp6 filter restored right after the escape (%d leftover field(s) repaired, %d socket(s) leaked); the process is safe to kill",
+                   repaired, leaked);
         }
         // A panic leaves nothing in this app's log, so the previous session
         // ends mid-line and the only way to know what the kernel tripped on is
