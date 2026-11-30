@@ -999,6 +999,30 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var kernelStartWatchdog: Timer?
+
+    /// 「一直在启动」是用户唯一能看到的失败形态：启动是同步的，卡住时界面
+    /// 只会停在这个状态上，没有任何提示。这里只是把等待时间说出来，不改状态
+    /// （真正跑完时下面会自己覆盖）。
+    private func startKernelWatchdog() {
+        kernelStartWatchdog?.invalidate()
+        let started = Date()
+        kernelStartWatchdog = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let minutes = Int(Date().timeIntervalSince(started) / 60)
+            guard minutes >= 1 else { return }
+            self.log("内核链路仍在处理：已 \(minutes) 分钟（通常 1–3 分钟）", .warning)
+            if minutes >= 5 {
+                self.alertText = "内核链路已经跑了 \(minutes) 分钟还没结束，这次很可能没成功。可以先等一会儿；如果一直没变化，强制退出应用、重启后再点一次「启动内核链路」。"
+            }
+        }
+    }
+
+    private func stopKernelWatchdog() {
+        kernelStartWatchdog?.invalidate()
+        kernelStartWatchdog = nil
+    }
+
     /// iOS 17/18：启动内核链路。通常要跑 1–3 分钟，失败时应用可能重启，
     /// 所以只在用户点按时跑，不在启动时自动跑。
     func startKernel() {
@@ -1015,9 +1039,11 @@ final class AppState: ObservableObject {
         }
         kernelState = .running
         log("内核链路：开始启动，通常要 1–3 分钟，期间请保持应用在前台", .notice)
+        startKernelWatchdog()
         work.async {
             let ok = self.channel.startKernel()
             DispatchQueue.main.async {
+                self.stopKernelWatchdog()
                 self.kernelState = ok ? .active : .failed
                 guard ok else {
                     self.channelChecking = false
