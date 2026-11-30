@@ -225,6 +225,11 @@ final class AppState: ObservableObject {
     }
     /// 当前目标的容器路径（异步刷新缓存，界面读这个，不在渲染时现算）。
     @Published private(set) var targetPath: String?
+    /// LaunchHack 自己的目标应用（Grace 2026-11-30 定）：在 LaunchHack
+    /// 页内单独选，跟主页的目标与勾选互不影响。
+    @Published var launchHackTarget: AppTarget = .baidu
+    @Published var launchHackTargetChosen = false
+    @Published private(set) var launchHackTargetPath: String?
     /// App 排除白名单：以 Bundle ID 为唯一标识，保存在本机。
     /// 下面这份小写索引只在这里重建一次。它原来是个计算属性，每次访问都
     /// 现做 Set(appWhitelist.keys.map { ... })：白名单页排序比较器里每比较
@@ -350,6 +355,13 @@ final class AppState: ObservableObject {
         log("已从排除白名单移除：\(bundleID)，该应用恢复正常处理", .notice)
     }
     /// 一键勾选选中的应用（批量扫描/清零的目标集）；为空时按单个目标走。
+    /// 极速模式：只清除并冻结，不备份（清掉后无法还原）。
+    @Published var showFastModeConfirm = false
+
+    @Published var fastMode: Bool = UserDefaults.standard.bool(forKey: "ls.fastMode") {
+        didSet { UserDefaults.standard.set(fastMode, forKey: "ls.fastMode") }
+    }
+
     @Published var checkedIDs: Set<String> = [] {
         didSet {
             // 勾选状态跨启动保留：重开 App 后仍然是上次勾选的那些应用。
@@ -874,7 +886,7 @@ final class AppState: ObservableObject {
                         self.sweepAdDirectories(reason: "快捷指令复查") { cleared in
                             self.checkRecipes(silent: true)
                             let text = cleared > 0
-                                ? "复查完成：清掉 \(cleared) 个新冒出来的广告文件，都已备份并冻结"
+                                ? "复查完成：清掉 \(cleared) 个新冒出来的广告文件，都已" + (self.fastMode ? "清除并冻结（极速模式）" : "备份并冻结")
                                 : "复查完成：没有新冒出来的广告文件"
                             self.log("快捷指令复查：\(text)", .notice)
                             completion(text)
@@ -1669,6 +1681,20 @@ final class AppState: ObservableObject {
         log("目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
     }
 
+    /// LaunchHack 页内选自己的目标应用：只动 LaunchHack 的会话与
+    /// 状态，不碰主页的扫描结果与勾选（两边互不影响）。
+    func selectLaunchHackTarget(_ container: ContainerInfo) {
+        if launchHackTargetChosen, !launchHackTarget.bundleID.isEmpty,
+           launchHackTarget.bundleID.caseInsensitiveCompare(container.bundleID) != .orderedSame {
+            deleteLaunchHackGallerySession()
+        }
+        launchHackTarget = AppTarget(bundleID: container.bundleID, name: container.name)
+        launchHackTargetChosen = true
+        launchHackTargetPath = container.path
+        launchHackUploadMessage = ""
+        log("LaunchHack 目标应用切换为 \(container.name)（\(container.bundleID)）", .notice)
+    }
+
     // MARK: - 勾选范围
 
     var checkedContainers: [ContainerInfo] {
@@ -1983,6 +2009,18 @@ final class AppState: ObservableObject {
         scanTargets = []
     }
 
+    /// 一键取消全部勾选（Grace 2026-11-30）：跟逐个取消一样，
+    /// 勾选变了就把上次的扫描结果一并作废。
+    func clearChecked() {
+        guard !checkedIDs.isEmpty else { return }
+        checkedIDs = []
+        beforeSnapshots = [:]
+        afterSnapshots = [:]
+        candidates = []
+        selectedCandidatePaths = []
+        scanTargets = []
+    }
+
 
     // MARK: - Scan and batch clear
 
@@ -2164,7 +2202,7 @@ final class AppState: ObservableObject {
                 self.lastRecognition = recognition
                 self.lastScanSkippedFrozen = skippedFrozen
                 if skippedFrozen > 0 {
-                    self.log("扫描跳过已冻结的 0 字节文件 \(skippedFrozen) 个（不重复清零、不重复备份）", .info)
+                    self.log(self.fastMode ? "扫描跳过已冻结的 0 字节文件 \(skippedFrozen) 个（不重复清除、不重复冻结）" : "扫描跳过已冻结的 0 字节文件 \(skippedFrozen) 个（不重复清零、不重复备份）", .info)
                 }
                 if singleNetdisk, let splash = selfSoldSplash {
                     let root = scanSet[0].path
@@ -2262,17 +2300,6 @@ final class AppState: ObservableObject {
         performClear()
     }
 
-    /// LaunchHack 页内的「去除选中的广告」（Grace 2026-11-26）：只去除
-    /// 用户在素材墙里标记好的那批，不用回主页再走一遍；主页扫描到的
-    /// 待处理素材这次不动。
-    func clearLaunchHackMarked() {
-        let marked = scanTargets.filter { $0.group == Self.launchHackTargetGroup }
-        guard !marked.isEmpty else {
-            alertText = "还没有标记好的广告。先在素材墙里点开素材，认出是广告就标记它，再回来去除。"
-            return
-        }
-        performClear(onlyGroup: Self.launchHackTargetGroup)
-    }
 
     /// 第 83 条：冻结分批限速。清零收尾一口气连冻上百个文件和
     /// 文件夹时，通道操作在一秒内密集打出，界面出过重影（构建
@@ -2291,6 +2318,7 @@ final class AppState: ObservableObject {
     /// onlyGroup 不为空时只处理该组的待处理素材（LaunchHack 页内
     /// 「去除选中的广告」只处理用户标记的那组），主页扫描到的不动。
     private func performClear(onlyGroup: String? = nil) {
+        let useFastMode = self.fastMode
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         let source = onlyGroup == nil ? scanTargets : scanTargets.filter { $0.group == onlyGroup }
@@ -2308,11 +2336,17 @@ final class AppState: ObservableObject {
         busyText = "去除中 \(targets.count) 个文件…"
         workProgress = WorkProgress(label: "去除中", done: 0,
                                     total: targets.count, detail: nil)
-        log("开始清零：\(targets.count) 个文件，逐个先备份再截断", .notice)
+        log(useFastMode ? "开始清零（极速模式）：\(targets.count) 个文件，逐个校验、截断并冻结" : "开始清零：\(targets.count) 个文件，逐个先备份再截断", .notice)
         beginLongOperation("批量清零")
 
         work.async {
             self.reportWorkProgress(label: "去除中", done: 0, total: targets.count)
+            if self.footprintMB() >= self.memoryGuardMB {
+                for _ in 0..<3 {
+                    _ = malloc_zone_pressure_relief(nil, 0)
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
             var done = 0
             var frozenCount = 0
             var freezeFailureCount = 0
@@ -2350,7 +2384,7 @@ final class AppState: ObservableObject {
                 if index > 0, index % 20 == 0 {
                     self.channel.releaseContainerLeases()
                     self.channel.releaseGrants()
-                    if WriteBudget.exhausted {
+                    if !useFastMode, WriteBudget.exhausted {
                         paused = true
                         self.log("今天的写入额度已用完：清零停在文件边界，下次继续", .warning)
                         break
@@ -2417,7 +2451,33 @@ final class AppState: ObservableObject {
                         // 单个文件的工作包在自己的 autorelease pool 里：
                         // 清零/还原在同一个 work 块里连续跑上千个文件，块结束
                         // 前池子不排空，Foundation 桥接对象会按文件累积。
-                        let record = try autoreleasepool {
+                        let record: BackupRecord
+                        if useFastMode {
+                            var fast = BackupRecord(id: UUID(), bundleID: ownerID,
+                                                    groupID: located.groupID, appName: ownerName,
+                                                    relativePath: targetFile.relativePath,
+                                                    localFileName: "", originalSize: size,
+                                                    md5: "", createdAt: Date(),
+                                                    source: targetFile.group)
+                            fast.sourceVersion = try self.channel.fileVersion(targetFile.path)
+                            if let v = fast.sourceVersion {
+                                // 已冻结的文件先解冻，否则 clearAndFreeze 打不开写入；
+                                // 失败就冻回去，避免退化成可写。
+                                if wasImmutable {
+                                    try self.channel.setImmutable(targetFile.path, false)
+                                }
+                                do {
+                                    try self.channel.clearAndFreeze(targetFile.path, matching: v)
+                                } catch {
+                                    if wasImmutable {
+                                        try? self.channel.setImmutable(targetFile.path, true)
+                                    }
+                                    throw error
+                                }
+                            }
+                            record = fast
+                        } else {
+                            record = try autoreleasepool {
                             try self.backupManager.backup(path: targetFile.path,
                                                           relativePath: targetFile.relativePath,
                                                           bundleID: ownerID,
@@ -2425,37 +2485,47 @@ final class AppState: ObservableObject {
                                                           source: targetFile.group,
                                                           groupID: located.groupID,
                                                           channel: self.channel)
+                            }
                         }
                         stage = "登记"
                         let memAfterBackup = memSample ? self.footprintMB() : 0
-                        try self.store.registerBackup(record)
+                        if !useFastMode {
+                            try self.store.registerBackup(record)
+                        }
                         let memAfterRegister = memSample ? self.footprintMB() : 0
                         timeBackup += Date().timeIntervalSince1970 - backupStarted
-                        newBackups.append(record)
+                        if !useFastMode { newBackups.append(record) }
                         // 备份内部已经核对过「拷出来的字节 == 源文件字节」，
                         // 这里只复查文件身份（inode/大小/时间），不再把整份
                         // 素材重算一遍 MD5——大视频上这一遍就是几十 MB 的读。
-                        let postBackupVersion = try self.channel.fileVersion(targetFile.path)
-                        guard let sourceVersion = record.sourceVersion,
-                              postBackupVersion.isSameObject(as: sourceVersion) else {
-                            throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
-                        }
-                        if wasImmutable {
-                            stage = "解冻"
-                            try self.channel.setImmutable(targetFile.path, false)
-                            self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
-                        }
-                        stage = "写前复查"
-                        guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
-                              !preWriteItem.isDirectory, !preWriteItem.isSymlink,
-                              preWriteItem.size == record.originalSize else {
-                            throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
+                        // 极速模式跳过这两道复查：文件在上一步已经清零并
+                        // 冻结（身份在原生下手前已核对），按未动过的文件
+                        // 复查会把清好的文件误报成失败。
+                        if !useFastMode {
+                            let postBackupVersion = try self.channel.fileVersion(targetFile.path)
+                            guard let sourceVersion = record.sourceVersion,
+                                  postBackupVersion.isSameObject(as: sourceVersion) else {
+                                throw ChannelFailure("备份后源文件身份或内容发生变化，已取消去除")
+                            }
+                            if wasImmutable {
+                                stage = "解冻"
+                                try self.channel.setImmutable(targetFile.path, false)
+                                self.log("备份登记完成后解冻：\(targetFile.relativePath)", .notice)
+                            }
+                            stage = "写前复查"
+                            guard let preWriteItem = try self.channel.inspectItem(at: targetFile.path),
+                                  !preWriteItem.isDirectory, !preWriteItem.isSymlink,
+                                  preWriteItem.size == record.originalSize else {
+                                throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
+                            }
                         }
                         // truncate(_:matching:expectedMD5:) 在真正写入前会再核对
                         // 一次身份和 MD5；这里不再提前读第三遍整份文件。
                         stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
-                        try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
+                        if !useFastMode {
+                            try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
+                        }
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
                         memAfterTruncate = memSample ? self.footprintMB() : 0
                         if memSample {
@@ -2484,7 +2554,11 @@ final class AppState: ObservableObject {
                     }
                     // 已经是 0 字节且原本未冻结的文件不做额外冻结，避免制造没有守护记录的锁。
                     if self.footprintMB() >= self.memoryGuardMB {
-                        deferredFreeze.append(targetFile.path)
+                        // 极速模式已在合并调用里冻过，别再排进补冻队列，
+                        // 否则收尾会对已冻结文件反复 chflags。
+                        if !self.channel.isImmutable(targetFile.path) {
+                            deferredFreeze.append(targetFile.path)
+                        }
                     } else if size > 0 || wasImmutable {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
@@ -2596,7 +2670,40 @@ final class AppState: ObservableObject {
                 }
             }
 
-            DispatchQueue.main.async {
+                        if !deferredFreeze.isEmpty {
+                var stillDeferred: [String] = []
+                for path in deferredFreeze {
+                    if self.channel.isImmutable(path) { continue }
+                    if self.footprintMB() >= self.memoryGuardMB {
+                        stillDeferred.append(path)
+                        continue
+                    }
+                    do {
+                        try self.channel.setImmutable(path, true)
+                        if !self.channel.isImmutable(path) { throw ChannelFailure("冻结状态未能确认") }
+                    } catch {
+                        stillDeferred.append(path)
+                    }
+                }
+                if stillDeferred.isEmpty {
+                    self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
+                } else {
+                    var attempts = (UserDefaults.standard.dictionary(forKey: "ls.deferredFreezeAttempts") as? [String: Int]) ?? [:]
+                    for path in stillDeferred { attempts[path, default: 0] += 1 }
+                    let giveUp = stillDeferred.filter { (attempts[$0] ?? 0) >= 3 }
+                    let keep = stillDeferred.filter { (attempts[$0] ?? 0) < 3 }
+                    for path in giveUp { attempts.removeValue(forKey: path) }
+                    UserDefaults.standard.set(keep, forKey: "ls.deferredFreeze")
+                    UserDefaults.standard.set(attempts, forKey: "ls.deferredFreezeAttempts")
+                    if !giveUp.isEmpty {
+                        self.log("这些文件重试 3 次仍冻不上，已停止重试：\(giveUp.prefix(8).joined(separator: "；"))", .warning)
+                    }
+                    if !keep.isEmpty {
+                        self.log("还有 \(keep.count) 个文件没冻上，下次清零会再补冻", .warning)
+                    }
+                }
+            }
+DispatchQueue.main.async {
                 self.isBusy = false
                 self.busyText = ""
                 self.workProgress = nil
@@ -2616,27 +2723,6 @@ final class AppState: ObservableObject {
                     self.log("文件已清零，但守护配方未能保存到本机；重启后可能无法自动复查", .warning)
                 }
 
-                if !deferredFreeze.isEmpty {
-                    var stillDeferred: [String] = []
-                    for path in deferredFreeze {
-                        if self.footprintMB() >= self.memoryGuardMB {
-                            stillDeferred.append(path)
-                            continue
-                        }
-                        do {
-                            try self.channel.setImmutable(path, true)
-                            if !self.channel.isImmutable(path) { throw ChannelFailure("冻结状态未能确认") }
-                        } catch {
-                            stillDeferred.append(path)
-                        }
-                    }
-                    if stillDeferred.isEmpty {
-                        self.log("已补冻结 \(deferredFreeze.count) 个文件", .success)
-                    } else {
-                        UserDefaults.standard.set(stillDeferred, forKey: "ls.deferredFreeze")
-                        self.log("还有 \(stillDeferred.count) 个文件没冻上，下次清零会先补冻", .warning)
-                    }
-                }
                 if paused {
                     self.log("已暂停：已清掉 \(done) 个文件，待清除清单已保留", .warning)
                 } else {
@@ -2688,7 +2774,7 @@ final class AppState: ObservableObject {
                 self.checkRecipes(silent: true)
                 self.endLongOperation()
                 if paused {
-                    if WriteBudget.exhausted {
+                    if !useFastMode, WriteBudget.exhausted {
                         self.offerBudgetOverride = true
                     } else {
                         self.presentCompletionAlert("已暂停：内存接近单进程上限或系统收回了后台时间，已经清掉 \(done) 个文件。点主页的「继续去除」接着清就行，剩下的会自动跳过已清掉的文件，不用重新扫描。")
@@ -3703,6 +3789,10 @@ final class AppState: ObservableObject {
             return
         }
 
+        if fastMode {
+            report(false, "极速模式不备份：这条入口需要备份，请改用主页「开始去除」统一处理。")
+            return
+        }
         isBusy = true
         busyText = "正在核验资源、备份并同步冻结规则…"
         work.async {
@@ -4301,6 +4391,7 @@ final class AppState: ObservableObject {
     /// 一键冻结已复发文件：把所有又变大的配方文件重新备份、清零、冻结。
     /// 光冻不清空等于把广告内容锁在里面，所以顺序是先备份、清零、再冻。
     func refreezeRelapsed() {
+        let useFastMode = self.fastMode
         guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
         guard requireChannel() else { return }
         let targets = recipes.filter {
@@ -4313,18 +4404,34 @@ final class AppState: ObservableObject {
             return
         }
         isBusy = true
-        busyText = "正在重新冻结已复发的文件…"
-        workProgress = WorkProgress(label: "正在重新冻结已复发的文件", done: 0,
+        busyText = "正在重新去除并冻结已复发文件…"
+        workProgress = WorkProgress(label: "正在重新去除并冻结已复发文件", done: 0,
                                     total: targets.count, detail: nil)
         work.async {
             var done = 0
             var newBackups: [BackupRecord] = []
             for (index, recipe) in targets.enumerated() {
-                defer { self.reportWorkProgress(label: "正在重新冻结已复发的文件", done: index + 1, total: targets.count) }
+                defer { self.reportWorkProgress(label: "正在重新去除并冻结已复发文件", done: index + 1, total: targets.count) }
                 guard let root = self.channel.rootPath(bundleID: recipe.bundleID, groupID: recipe.groupID) else { continue }
                 let full = RecipeEngine.fullPath(recipe, container: root)
                 guard let item = self.channel.item(at: full), !item.isDirectory, !item.isSymlink, item.size > 0 else { continue }
                 if DatabaseFile.matches(relativePath: recipe.relativePath) { continue }
+                if useFastMode {
+                    let wasImmutable = self.channel.isImmutable(full)
+                    do {
+                        if wasImmutable { try self.channel.setImmutable(full, false) }
+                        guard let version = try? self.channel.fileVersion(full) else {
+                            throw ChannelFailure("无法读取文件身份")
+                        }
+                        try self.channel.clearAndFreeze(full, matching: version)
+                        done += 1
+                        self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
+                    } catch {
+                        try? self.channel.setImmutable(full, true)
+                        self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    }
+                    continue
+                }
                 do {
                     let wasImmutable = self.channel.isImmutable(full)
                     let record = try self.backupManager.backup(path: full,
@@ -4334,6 +4441,9 @@ final class AppState: ObservableObject {
                                                                 source: "复发重冻",
                                                                 groupID: recipe.groupID,
                                                                 channel: self.channel)
+                    self.store.file.backups.removeAll {
+                        $0.bundleID == recipe.bundleID && $0.relativePath == recipe.relativePath && $0.groupID == recipe.groupID
+                    }
                     try self.store.registerBackup(record)
                     newBackups.append(record)
                     do {
@@ -4362,9 +4472,9 @@ final class AppState: ObservableObject {
                         throw error
                     }
                     done += 1
-                    self.log("已重新冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
+                    self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
                 } catch {
-                    self.log("重新冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
+                    self.log("重新去除并冻结失败：\(recipe.relativePath)：\(error.localizedDescription)", .warning)
                 }
             }
             DispatchQueue.main.async {
@@ -4934,7 +5044,7 @@ final class AppState: ObservableObject {
             }
         }
         if cleared > 0 {
-            log("\(reason)：共清掉 \(cleared) 个新冒出来的广告文件，已备份并冻结", .notice)
+            log("\(reason)：共清掉 \(cleared) 个新冒出来的广告文件，" + (fastMode ? "已清除并冻结（极速模式）" : "已备份并冻结"), .notice)
         }
         AppState.sweepInFlight = false
         if !newBackups.isEmpty || !newRecipes.isEmpty || !newGuards.isEmpty {
@@ -4971,6 +5081,7 @@ final class AppState: ObservableObject {
     private func autoClearFile(_ file: TargetFile, source: String,
                                newBackups: inout [BackupRecord], newRecipes: inout [Recipe],
                                newGuards: inout [DirectoryGuard]) -> Bool {
+        let useFastMode = fastMode
         if isWhitelisted(file.bundleID) { return false }
         if DatabaseFile.matches(relativePath: file.relativePath) { return false }
         let ownerID = file.bundleID.isEmpty ? LocalADBlockRule.dynamicSplashBundleID : file.bundleID
@@ -4987,6 +5098,27 @@ final class AppState: ObservableObject {
         }
         let wasImmutable = channel.isImmutable(file.path)
         let located = locateFile(path: file.path, relativePath: file.relativePath, ownerID: ownerID)
+        if useFastMode {
+            do {
+                if wasImmutable { try channel.setImmutable(file.path, false) }
+                guard let version = try? channel.fileVersion(file.path) else {
+                    throw ChannelFailure("无法读取文件身份")
+                }
+                try channel.clearAndFreeze(file.path, matching: version)
+                if located.isKnown {
+                    newRecipes.append(Recipe(id: UUID(), bundleID: ownerID, appName: ownerName,
+                                             relativePath: file.relativePath, createdAt: Date(),
+                                             frozen: false, placeholder: false, lastCheckedAt: Date(),
+                                             lastState: RecipeState.normal.rawValue,
+                                             groupID: located.groupID, source: source))
+                }
+                return true
+            } catch {
+                try? channel.setImmutable(file.path, true)
+                log("极速补扫失败：\(file.relativePath)：\(error.localizedDescription)", .warning)
+                return false
+            }
+        }
         do {
             let current = try channel.inspectItem(at: file.path)
             guard let current, !current.isDirectory, !current.isSymlink, current.size > 0 else {

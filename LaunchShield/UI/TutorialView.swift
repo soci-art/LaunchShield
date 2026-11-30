@@ -141,11 +141,11 @@ struct HowToUseView: View {
                     tutorialMockRow { Text("联网").font(.system(size: 13)).foregroundStyle(Color.primaryText); Spacer(); tutorialChip("允许") }
                 }
                 tutorialStep(2, "选要去广告的应用",
-                     "省事就点「一键勾选」，装的应用一次全选上（游戏除外）；只想处理一个，就点「浏览应用列表」单独选。列表里只有你装的应用，系统应用不显示。") {
+                     "点「手动勾选」打开应用列表，逐个勾上要处理的应用（可以勾很多个，勾选会记住，关掉重开还在）；勾错了或者想重来，点下面的「取消所勾选的应用」一次全清掉。列表里只有你装的应用，系统应用不显示，游戏和白名单里的勾不上。") {
                     tutorialMockRow {
-                        tutorialMockButton("一键勾选")
+                        tutorialMockButton("手动勾选")
                         Spacer()
-                        tutorialMockButton("浏览应用列表")
+                        tutorialMockButton("取消所勾选的应用")
                     }
                 }
                 tutorialStep(3, "扫描，看广告藏在哪",
@@ -155,14 +155,22 @@ struct HowToUseView: View {
                     }
                 }
                 tutorialStep(4, "开始去除广告",
-                     "确认列表没问题，点「开始去除广告」。会先自动备份，再把广告素材清空；同一个文件夹里的素材会整夹一起处理，文件夹也会冻住并登记守护——以后新广告再落回这个文件夹，打开 LaunchShield 时会自动一并清掉。处理前记得先把目标应用完全退出。") {
+                     "确认列表没问题，点「开始去除广告」。默认会先自动备份，再把广告素材清空；同一个文件夹里的素材会整夹一起处理，文件夹也会冻住并登记守护——以后新广告再落回这个文件夹，打开 LaunchShield 时会自动一并清掉。处理前记得先把目标应用完全退出。") {
                     tutorialMockRow {
                         tutorialSolidButton("开始去除广告")
                         Spacer()
                         tutorialChip("已冻结 ❄")
                     }
                 }
-                tutorialStep(5, "想恢复，随时还原",
+                tutorialStep(5, "想更快，可以开极速模式",
+                     "目标应用卡下面那一行就是「极速模式」开关。打开前会先弹窗确认——极速模式去除时不留备份，只清零并冻结，速度快很多，但清掉的素材无法还原。确认素材不需要留底再开；平时建议关着，用默认的带备份去除。") {
+                    tutorialMockRow {
+                        Text("极速模式（不备份）").font(.system(size: 13)).foregroundStyle(Color.primaryText)
+                        Spacer()
+                        tutorialChip("只清零并冻结")
+                    }
+                }
+                tutorialStep(6, "想恢复，随时还原",
                      "去除前都自动留了备份。在「备份记录」里找到那个应用，点它后面的「还原」，或者点页首「全部还原」，素材会原样写回去，应用恢复原状。") {
                     tutorialMockRow {
                         Text("备份记录").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primaryText)
@@ -170,7 +178,7 @@ struct HowToUseView: View {
                         tutorialMockButton("全部还原")
                     }
                 }
-                tutorialStep(6, "每天自动复查，不用打开应用",
+                tutorialStep(7, "每天自动复查，不用打开应用",
                      "打开系统「快捷指令」，切到「自动化」，点右上角＋号选「特定时间」：挑一个时间（比如每天早上 8 点）、重复选「每天」、选「立即运行」。下一步添加操作，搜 LaunchShield，选「复查并去除复发」。存好以后，每天到点会自动把新冒出来的广告文件备份、去除并冻结，跟你打开应用时做的那一轮一样；跑没跑、清了几个，打开应用看日志就知道。第一次装好新版后，先打开一次 LaunchShield，快捷指令里才会出现这个操作。") {
                     tutorialMockRow {
                         Text("快捷指令 · 自动化").font(.system(size: 13)).foregroundStyle(Color.primaryText)
@@ -204,8 +212,8 @@ struct LaunchHackGuideView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
-                tutorialStep(1, "先在主页选好一个应用",
-                     "LaunchHack 一次只查一个应用。先回主页把要查的应用选好；如果选了多个，点进来会先提醒你改成一个。") {
+                tutorialStep(1, "先在页面里选好一个应用",
+                     "LaunchHack 一次只查一个应用。进页面后，在顶部的「目标应用」里点「浏览应用列表」，选好要查的应用——这里选的跟主页勾选的互不影响。") {
                     tutorialMockRow {
                         Text("百度网盘").font(.system(size: 13)).foregroundStyle(Color.primaryText)
                         Spacer()
@@ -213,7 +221,7 @@ struct LaunchHackGuideView: View {
                     }
                 }
                 tutorialStep(2, "点 LaunchHack 开始扫描",
-                     "在主页点蓝色大按钮「LaunchHack」，进来点「开始扫描」。它会把这个应用里的文件全盘点一遍，把像广告的大图挑出来。") {
+                     "在主页点「LaunchHack」按钮进来，点「开始扫描」。它会把这个应用里的文件全盘点一遍，把像广告的大图挑出来。") {
                     tutorialMockRow {
                         tutorialSolidButton("LaunchHack")
                         Spacer()

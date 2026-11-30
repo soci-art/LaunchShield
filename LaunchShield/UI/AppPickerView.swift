@@ -3,7 +3,7 @@ import SwiftUI
 struct AppPickerView: View {
     /// target＝选单个目标应用（点一行就定、关页）；
     /// check＝手动勾选（点一行勾上/取消，可勾多个，点「完成」才关页）。
-    enum Mode { case target, check }
+    enum Mode { case target, check, launchHack }
     var mode: Mode = .target
 
     @EnvironmentObject private var state: AppState
@@ -17,8 +17,13 @@ struct AppPickerView: View {
         let visible = state.containers.filter {
             !AppState.isSystemApp($0) && AppState.isMainApp($0)
         }
-        guard !query.isEmpty else { return visible }
-        return visible.filter {
+        // 白名单应用沉到列表最底下（Grace 2026-11-30）：两个勾选
+        // 界面都这样——白名单的本来就不能勾，别混在能勾的应用
+        // 中间碍眼。分组内原有顺序不变。
+        let sunk = visible.filter { !state.isWhitelisted($0.bundleID) }
+            + visible.filter { state.isWhitelisted($0.bundleID) }
+        guard !query.isEmpty else { return sunk }
+        return sunk.filter {
             $0.name.localizedCaseInsensitiveContains(query) ||
             $0.bundleID.localizedCaseInsensitiveContains(query)
         }
@@ -66,6 +71,9 @@ struct AppPickerView: View {
                             Button {
                                 if mode == .check {
                                     state.toggleChecked(container.bundleID)
+                                } else if mode == .launchHack {
+                                    state.selectLaunchHackTarget(container)
+                                    dismiss()
                                 } else {
                                     state.select(container)
                                     dismiss()
@@ -127,7 +135,12 @@ struct AppPickerView: View {
     }
 
     private func row(_ container: ContainerInfo) -> some View {
-        let checked = state.checkedIDs.contains(container.bundleID)
+        // 前面的打勾方块按模式各算各的（Grace 2026-11-30）：
+        // LaunchHack 模式只认 LaunchHack 自己选中的那个应用，
+        // 不许把主页手动勾选的勾带进来；其余模式认主页勾选。
+        let checked = mode == .launchHack
+            ? (state.launchHackTargetChosen && container.bundleID == state.launchHackTarget.bundleID)
+            : state.checkedIDs.contains(container.bundleID)
         return HStack(spacing: 11) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -157,8 +170,10 @@ struct AppPickerView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(Color.primaryText.opacity(0.07), in: Capsule())
-            } else if mode == .target, state.targetChosen, container.bundleID == state.target.bundleID {
+            } else if mode == .target && state.targetChosen && container.bundleID == state.target.bundleID {
                 // 重设计定稿：当前应用用青色对勾圆，不再用文字标。
+                // LaunchHack 模式不在右侧显示这个圆（Grace 2026-11-30）：
+                // 它选中了哪个，前面方块的勾已经说明白了。
                 ZStack {
                     Circle().fill(Color.accentCyan)
                     Image(systemName: "checkmark")

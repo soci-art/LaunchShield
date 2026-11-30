@@ -5,7 +5,6 @@ struct ContentView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var showAppPicker = false
     @State private var showCheckPicker = false
     @State private var showWhitelist = false
     @State private var showTutorial = false
@@ -18,7 +17,6 @@ struct ContentView: View {
     @State private var showRefreezeConfirm = false
     @State private var showNeedScanAlert = false
     @State private var showClearScanConfirm = false
-    @State private var showSingleAppEntryAlert = false
     @State private var showClearCacheConfirm = false
     @State private var showRestoreConfirm = false
     @State private var showMismatchAlert = false
@@ -43,15 +41,18 @@ struct ContentView: View {
                         announcementEntry
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
+                        tutorialEntry
+                            .disabled(state.editionMismatch)
+                            .opacity(state.editionMismatch ? 0.45 : 1)
                         if state.editionMismatch {
                             mismatchCard
                         } else {
                             heroCard
                         }
-                        tutorialEntry
+                        targetCard
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
-                        targetCard
+                        fastModeToggle
                             .disabled(state.editionMismatch)
                             .opacity(state.editionMismatch ? 0.45 : 1)
                         fullScanCards
@@ -101,8 +102,8 @@ struct ContentView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
-        .appAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
-        .updateAlert(state, active: !(showAppPicker || showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .appAlert(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
+        .updateAlert(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
         .onChange(of: scenePhase) { _, phase in
             // 回到前台时补查一次更新提醒（节流在 AppState 里）：
             // 发版时应用正开着的情况，靠这次补查才不会漏弹。
@@ -127,9 +128,6 @@ struct ContentView: View {
             if state.editionMismatch {
                 showMismatchAlert = true
             }
-        }
-        .sheet(isPresented: $showAppPicker) {
-            AppPickerView().environmentObject(state)
         }
         .sheet(isPresented: $showCheckPicker) {
             AppPickerView(mode: .check).environmentObject(state)
@@ -173,12 +171,6 @@ struct ContentView: View {
                           message: "你装的是正式版，它只支持 iOS 26/27。你的系统是 iOS 17/18，要用内核专用版：到下面「应用更新」里打开「内核专用更新」，再点「检测更新」，就能下载内核专用版。其他功能暂时用不了。",
                           actions: [AppDialogAction(title: "知道了") { showMismatchAlert = false }],
                           cancelTitle: nil)
-            } else if showSingleAppEntryAlert {
-                AppDialog(icon: "info.circle",
-                          title: "请选择单个应用",
-                          message: "LaunchHack 只对单个应用检测。主页现在选了多个应用，先改成只选一个再来。",
-                          actions: [AppDialogAction(title: "好") { showSingleAppEntryAlert = false }],
-                          cancelTitle: nil)
             } else if showNeedScanAlert {
                 AppDialog(icon: "magnifyingglass",
                           title: "还没有扫描到素材",
@@ -203,6 +195,16 @@ struct ContentView: View {
                               state.refreezeRelapsed()
                           }],
                           onCancel: { showRefreezeConfirm = false })
+            } else if state.showFastModeConfirm {
+                AppDialog(icon: "bolt.fill",
+                          title: "开启极速模式？",
+                          message: "极速模式只清除并冻结，不保留备份；清掉的文件无法还原，备份记录页也不会有新记录。",
+                          actions: [AppDialogAction(title: "开启", style: .destructive) {
+                              state.fastMode = true
+                              state.showFastModeConfirm = false
+                          }],
+                          cancelTitle: "取消",
+                          onCancel: { state.showFastModeConfirm = false })
             } else if state.offerBudgetOverride {
                 AppDialog(icon: "exclamationmark.triangle",
                           title: "今天的写入额度用完了",
@@ -214,8 +216,10 @@ struct ContentView: View {
             } else if showClearConfirm {
                 AppDialog(icon: "shield",
                           title: "确定要去除这些素材吗？",
-                          message: "请先完全退出目标应用（上滑关闭）。每个文件都会先备份，任何一步失败就停下，并告诉你停在哪个文件。",
-                          actions: [AppDialogAction(title: "先备份，再开始去除广告", style: .destructive) {
+                          message: state.fastMode
+                              ? "极速模式已开启：不会备份，直接校验、截断并冻结；清掉的文件无法还原。请先完全退出目标应用（上滑关闭）。"
+                              : "请先完全退出目标应用（上滑关闭）。每个文件都会先备份，任何一步失败就停下，并告诉你停在哪个文件。",
+                          actions: [AppDialogAction(title: state.fastMode ? "开始去除（不备份）" : "先备份，再开始去除广告", style: .destructive) {
                               showClearConfirm = false
                               state.clearAllAfterScan()
                           }],
@@ -622,65 +626,27 @@ struct ContentView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.secondaryText)
                 Spacer()
-                Button {
-                    if requireSign() { showAppPicker = true }
-                } label: {
-                    Text(state.checkedIDs.isEmpty ? "更换" : "浏览应用列表")
-                        .font(.system(size: state.checkedIDs.isEmpty ? 14 : 13, weight: .semibold))
-                        .foregroundStyle(Color.accentCyan)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.accentWash.opacity(0.10), in: Capsule())
-                }
-                .buttonStyle(.plain)
             }
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.primaryText.opacity(0.08))
                         .frame(width: 52, height: 52)
-                    // 第 92 条：选了单个应用时这里显示它的图标；
-                    // 没选、批量勾选时还是原来的云朵（Grace 定）。
-                    if state.checkedIDs.isEmpty && state.targetChosen,
-                       let icon = state.appIcons[state.target.bundleID] {
-                        Image(uiImage: icon)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 52, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    } else if state.checkedIDs.isEmpty && state.targetChosen {
-                        Image(systemName: "app")
-                            .font(.system(size: 22))
-                            .foregroundStyle(Color.primaryText.opacity(0.7))
-                    } else {
-                        Image(systemName: "cloud.fill")
-                            .font(.system(size: 25))
-                            .foregroundStyle(Color.primaryText.opacity(0.88))
-                    }
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 25))
+                        .foregroundStyle(Color.primaryText.opacity(0.88))
                 }
-                if state.checkedIDs.isEmpty && !state.targetChosen {
+                if state.checkedIDs.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("未选择应用")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.primaryText)
-                        Text("先选择一个应用，再开始检测广告资源")
+                        Text("先勾选要处理的应用，再开始检测广告资源")
                             .font(.system(size: 12))
                             .foregroundStyle(Color.secondaryText)
                     }
                     Spacer()
                     StatusBadge(text: "未选择", tint: .orange)
-                } else if state.checkedIDs.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(state.target.name)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color.primaryText)
-                        Text(state.isWhitelisted(state.target.bundleID) ? "已加入排除白名单" : state.target.bundleID)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.secondaryText)
-                    }
-                    Spacer()
-                    StatusBadge(text: state.isWhitelisted(state.target.bundleID) ? "已排除" : (state.targetPath == nil ? "没有容器" : "已找到"),
-                                tint: state.isWhitelisted(state.target.bundleID) || state.targetPath == nil ? .orange : .green)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("已勾选 \(state.checkedIDs.count) 个应用")
@@ -698,16 +664,28 @@ struct ContentView: View {
             smallButton("手动勾选", symbol: "list.bullet") {
                 if requireSign() { showCheckPicker = true }
             }
-            Button {
-                if state.checkedIDs.count >= 2 {
-                    showSingleAppEntryAlert = true
-                } else if requireSign() {
-                    if !state.targetChosen || state.targetPath == nil || state.isWhitelisted(state.target.bundleID) {
-                        state.alertText = "请先选择一个可访问、未加入白名单的 App。"
-                    } else {
-                        showLaunchHack = true
+            // 一键取消全部勾选（Grace 2026-11-30）：有勾选时才出现，
+            // 在「手动勾选」下面，点一下全部取消，不用进列表逐个点。
+            if !state.checkedIDs.isEmpty {
+                Button {
+                    state.clearChecked()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("取消所勾选的应用")
+                            .font(.system(size: 16, weight: .semibold))
                     }
+                    .foregroundStyle(Color.accentCoral)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(Color.accentCoral.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(.plain)
+            }
+            Button {
+                if requireSign() { showLaunchHack = true }
             } label: {
                 HStack(spacing: 12) {
                     Spacer()
@@ -784,6 +762,28 @@ struct ContentView: View {
     /// 两步流程卡（界面重设计定稿，顺序由 Grace 定）：先扫描 → 再去广告；
     /// 卡底一排全部还原/备份记录。清除扫描与更新规则排在卡下面一行，
     /// 复发重冻卡再下面。素材计数在状态大卡里，这里不再重复摆方块。
+    /// 极速模式开关（Grace 2026-11-30 定位置）：单独一行，放在
+    /// 目标应用卡和流程卡之间。
+    private var fastModeToggle: some View {
+        Toggle(isOn: Binding(get: { state.fastMode }, set: { newValue in
+            if newValue { state.showFastModeConfirm = true } else { state.fastMode = false }
+        })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("极速模式（不备份）")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("只清除并冻结，不保留备份，清掉后无法还原")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondaryText)
+                if state.fastMode {
+                    Text("极速模式不产生备份：全部还原与备份记录不可用")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.orange)
+                }
+            }
+        }
+        .tint(.orange)
+    }
+
     private var flowSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             if state.restoredPendingCount > 0 {
@@ -845,11 +845,19 @@ struct ContentView: View {
                 Divider().overlay(Color.primaryText.opacity(0.06))
                 HStack(spacing: 0) {
                     flowMiniAction(title: "全部还原", symbol: "arrow.uturn.backward") {
-                        showRestoreConfirm = true
+                        if state.fastMode {
+                            state.alertText = "极速模式不产生备份，没有可还原的内容。"
+                        } else {
+                            showRestoreConfirm = true
+                        }
                     }
                     Rectangle().fill(Color.primaryText.opacity(0.06)).frame(width: 1, height: 44)
                     flowMiniAction(title: "备份记录", symbol: "externaldrive") {
-                        showBackups = true
+                        if state.fastMode {
+                            state.alertText = "极速模式不产生备份，所以没有备份记录。"
+                        } else {
+                            showBackups = true
+                        }
                     }
                 }
             }
@@ -884,9 +892,9 @@ struct ContentView: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.orange)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("一键冻结已复发（\(state.recurredRecipeCount)）")
+                            Text("重新去除并冻结已复发（\(state.recurredRecipeCount)）")
                                 .font(.system(size: 16, weight: .semibold))
-                            Text("把又变大的文件重新去除并冻结")
+                            Text("把又变大的文件重新清除并冻结")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.secondaryText)
                         }

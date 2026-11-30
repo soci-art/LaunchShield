@@ -192,6 +192,13 @@ final class Channel {
         return version
     }
 
+    /// 极速模式：校验 + 截断 + 冻结一次完成（一次通道往返）。
+    func clearAndFreeze(_ path: String, matching sourceVersion: ChannelFileVersion?) throws {
+        guard let sourceVersion else { throw ChannelFailure("缺少文件身份记录，已取消去除") }
+        let op = raw.clearAndFreezeFile(path, expectingVersion: sourceVersion.channelValues)
+        guard op.ok else { throw ChannelFailure(op.error ?? "目标文件已变化，取消去除") }
+    }
+
     func truncate(_ path: String, matching sourceVersion: ChannelFileVersion?, expectedMD5: String) throws {
         guard let sourceVersion else { throw ChannelFailure("备份缺少文件身份记录，已取消去除") }
         let currentVersion = try fileVersion(path)
