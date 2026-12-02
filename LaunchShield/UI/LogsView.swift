@@ -32,6 +32,11 @@ struct LogsView: View {
                 actionButton("上传诊断文件", symbol: "doc.badge.gearshape") {
                     showStoreUpload = true
                 }
+                actionButton("全盘扫描（临时）", symbol: "externaldrive.badge.magnifyingglass") {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        state.forceFullScanNow()
+                    }
+                }
                 LogTable(logs: state.logs)
             }
             .padding(20)

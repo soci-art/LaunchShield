@@ -1150,6 +1150,13 @@ final class AppState: ObservableObject {
         logs.add(message, level: level)
     }
 
+    /// 临时入口：强制重跑一次全盘容器扫描（下一版删除）。
+    func forceFullScanNow() {
+        log("手动触发全盘扫描（临时开关）", .notice)
+        channel.invalidateContainers()
+        refreshContainers()
+    }
+
     func exportLogText() -> String {
         var text = logs.exportText(header: [
             "LaunchShield 运行日志",
