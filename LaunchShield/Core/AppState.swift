@@ -663,6 +663,24 @@ final class AppState: ObservableObject {
                 let elapsed = Date().timeIntervalSince1970 - self.fullScanStartedAt
                 self.log("全盘扫描完成：\(self.fullScanTotalIds) 个 id，用时 \(String(format: "%.1f", elapsed)) 秒，平均 \(String(format: "%.0f", elapsed > 0 ? Double(self.fullScanTotalIds) / elapsed : 0)) 个/秒", .info)
                 self.fullScanProgress = nil
+                // 扫描结束后在串行工作队列里只读探测 csstore，绝不在主线程/
+                // 确认回调里碰扫描锁。仅记录路径、大小与头部，不解析。
+                self.work.async { [weak self] in
+                    guard let self else { return }
+                    guard let store = self.channel.lsStorePath() else {
+                        self.log("csstore 探测：lsStorePath 不可用，继续用全盘枚举", .warning)
+                        return
+                    }
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: store)
+                    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+                    var header = ""
+                    if let handle = FileHandle(forReadingAtPath: store) {
+                        let data = handle.readData(ofLength: 16)
+                        header = data.map { String(format: "%02x", $0) }.joined()
+                        try? handle.close()
+                    }
+                    self.log("csstore 探测：可用，大小 \(size) 字节，头部 \(header)", .info)
+                }
             } else {
                 let done = (note.userInfo?["done"] as? NSNumber)?.int64Value ?? 0
                 let total = (note.userInfo?["total"] as? NSNumber)?.int64Value ?? 0
