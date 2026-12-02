@@ -616,6 +616,7 @@ final class AppState: ObservableObject {
     @Published var fullScanProgress: (done: Int64, total: Int64)?
     @Published var didLoadContainers = false
     private var fullScanTotalIds: Int64 = 0
+    private var fullScanStartedAt: TimeInterval = 0
 
     private var didBootstrap = false
     /// 第 103 条：快捷指令在后台唤起跑复查时置真，关掉拉图标这类
@@ -649,11 +650,22 @@ final class AppState: ObservableObject {
             let seconds = (note.userInfo?["seconds"] as? NSNumber)?.doubleValue ?? 0
             self?.fullScanTotalIds = ids
             self?.fullScanPrompt = FullScanPrompt(ids: ids, seconds: seconds)
+            self?.fullScanStartedAt = Date().timeIntervalSince1970
+            self?.log("全盘扫描开始：预计 \(ids) 个文件 id，系统估计 \(String(format: "%.0f", seconds)) 秒", .notice)
+            if let store = self?.channel.lsStorePath() {
+                let attrs = try? FileManager.default.attributesOfItem(atPath: store)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+                self?.log("全盘扫描诊断：lsStorePath 可用，大小 \(size) 字节", .info)
+            } else {
+                self?.log("全盘扫描诊断：lsStorePath 不可用，只能走全量 id 枚举", .warning)
+            }
         }
         NotificationCenter.default.addObserver(forName: Notification.Name("LSFullScanProgress"),
                                                object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
             if (note.userInfo?["finished"] as? NSNumber)?.boolValue ?? false {
+                let elapsed = Date().timeIntervalSince1970 - self.fullScanStartedAt
+                self.log("全盘扫描完成：\(self.fullScanTotalIds) 个 id，用时 \(String(format: "%.1f", elapsed)) 秒，平均 \(String(format: "%.0f", elapsed > 0 ? Double(self.fullScanTotalIds) / elapsed : 0)) 个/秒", .info)
                 self.fullScanProgress = nil
             } else {
                 let done = (note.userInfo?["done"] as? NSNumber)?.int64Value ?? 0
