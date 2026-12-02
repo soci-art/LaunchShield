@@ -652,13 +652,9 @@ final class AppState: ObservableObject {
             self?.fullScanPrompt = FullScanPrompt(ids: ids, seconds: seconds)
             self?.fullScanStartedAt = Date().timeIntervalSince1970
             self?.log("全盘扫描开始：预计 \(ids) 个文件 id，系统估计 \(String(format: "%.0f", seconds)) 秒", .notice)
-            if let store = self?.channel.lsStorePath() {
-                let attrs = try? FileManager.default.attributesOfItem(atPath: store)
-                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
-                self?.log("全盘扫描诊断：lsStorePath 可用，大小 \(size) 字节", .info)
-            } else {
-                self?.log("全盘扫描诊断：lsStorePath 不可用，只能走全量 id 枚举", .warning)
-            }
+            // 不要在确认回调里同步查 lsStorePath：那条路径会走原生扫描锁，
+            // 主线程在这里等它，扫描线程又在等用户确认，启动即卡死。
+
         }
         NotificationCenter.default.addObserver(forName: Notification.Name("LSFullScanProgress"),
                                                object: nil, queue: .main) { [weak self] note in
