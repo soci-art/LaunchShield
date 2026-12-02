@@ -25,14 +25,6 @@ struct LogsView: View {
                     actionButton("导出", symbol: "square.and.arrow.up") {
                         showExportOptions = true
                     }
-                    actionButton("csstore", symbol: "doc.badge.arrow.up") {
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            let url = state.exportCSStoreSample()
-                            DispatchQueue.main.async {
-                                if let url { shareItem = ShareItem(url: url) }
-                            }
-                        }
-                    }
                     actionButton("清空", symbol: "trash") {
                         showClear = true
                     }
