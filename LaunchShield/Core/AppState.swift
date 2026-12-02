@@ -1150,6 +1150,28 @@ final class AppState: ObservableObject {
         logs.add(message, level: level)
     }
 
+    /// 导出 LaunchServices 的 csstore 样本，供离线分析（只读复制，不解析）。
+    func exportCSStoreSample() -> URL? {
+        guard let store = channel.lsStorePath() else {
+            log("导出 csstore 样本失败：lsStorePath 不可用", .warning)
+            return nil
+        }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("diagnostics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dst = dir.appendingPathComponent("csstore.bin")
+        try? FileManager.default.removeItem(at: dst)
+        do {
+            try FileManager.default.copyItem(atPath: store, toPath: dst.path)
+            let size = (try? FileManager.default.attributesOfItem(atPath: dst.path)[.size] as? NSNumber)?.int64Value ?? 0
+            log("已导出 csstore 样本：\(size) 字节", .info)
+            return dst
+        } catch {
+            log("导出 csstore 样本失败：\(error.localizedDescription)", .warning)
+            return nil
+        }
+    }
+
     func exportLogText() -> String {
         var text = logs.exportText(header: [
             "LaunchShield 运行日志",
