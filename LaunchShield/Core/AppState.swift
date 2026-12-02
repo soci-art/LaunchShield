@@ -1675,10 +1675,6 @@ final class AppState: ObservableObject {
                 self.log("已把 LaunchShield 自己排除在处理范围外（不扫自己的容器）", .info)
             }
             let groups = self.channel.groupContainers()
-            // 临时诊断（Grace 2026-12-03 定，查清后撤）：普通刷新后也探一次
-            // csstore，不必等全盘扫描。此刻在工作队列里、容器枚举已结束，
-            // 不碰确认回调与主线程。
-            self.probeCSStore()
             DispatchQueue.main.async {
                 self.containers = list
                 self.applyStoreGenres()
