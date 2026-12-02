@@ -663,24 +663,8 @@ final class AppState: ObservableObject {
                 let elapsed = Date().timeIntervalSince1970 - self.fullScanStartedAt
                 self.log("全盘扫描完成：\(self.fullScanTotalIds) 个 id，用时 \(String(format: "%.1f", elapsed)) 秒，平均 \(String(format: "%.0f", elapsed > 0 ? Double(self.fullScanTotalIds) / elapsed : 0)) 个/秒", .info)
                 self.fullScanProgress = nil
-                // 扫描结束后在串行工作队列里只读探测 csstore，绝不在主线程/
-                // 确认回调里碰扫描锁。仅记录路径、大小与头部，不解析。
-                self.work.async { [weak self] in
-                    guard let self else { return }
-                    guard let store = self.channel.lsStorePath() else {
-                        self.log("csstore 探测：lsStorePath 不可用，继续用全盘枚举", .warning)
-                        return
-                    }
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: store)
-                    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
-                    var header = ""
-                    if let handle = FileHandle(forReadingAtPath: store) {
-                        let data = handle.readData(ofLength: 16)
-                        header = data.map { String(format: "%02x", $0) }.joined()
-                        try? handle.close()
-                    }
-                    self.log("csstore 探测：可用，大小 \(size) 字节，头部 \(header)", .info)
-                }
+                // 扫描结束后在串行工作队列里只读探测 csstore（实现见 probeCSStore）。
+                self.work.async { [weak self] in self?.probeCSStore() }
             } else {
                 let done = (note.userInfo?["done"] as? NSNumber)?.int64Value ?? 0
                 let total = (note.userInfo?["total"] as? NSNumber)?.int64Value ?? 0
@@ -700,6 +684,24 @@ final class AppState: ObservableObject {
 
     func stopFullScan() {
         channel.stopFullScan()
+    }
+
+    // 只读探测 csstore：记 lsStorePath 可用性、文件大小与头部 16 字节，不解析。
+    // 只能在工作队列里调：它会走原生扫描锁，绝不能在主线程/确认回调里碰。
+    private func probeCSStore() {
+        guard let store = channel.lsStorePath() else {
+            log("csstore 探测：lsStorePath 不可用，继续用全盘枚举", .warning)
+            return
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: store)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        var header = ""
+        if let handle = FileHandle(forReadingAtPath: store) {
+            let data = handle.readData(ofLength: 16)
+            header = data.map { String(format: "%02x", $0) }.joined()
+            try? handle.close()
+        }
+        log("csstore 探测：可用，大小 \(size) 字节，头部 \(header)", .info)
     }
 
     // MARK: - Derived values
@@ -1651,6 +1653,10 @@ final class AppState: ObservableObject {
                 self.log("已把 LaunchShield 自己排除在处理范围外（不扫自己的容器）", .info)
             }
             let groups = self.channel.groupContainers()
+            // 临时诊断（Grace 2026-12-03 定，查清后撤）：普通刷新后也探一次
+            // csstore，不必等全盘扫描。此刻在工作队列里、容器枚举已结束，
+            // 不碰确认回调与主线程。
+            self.probeCSStore()
             DispatchQueue.main.async {
                 self.containers = list
                 self.applyStoreGenres()
