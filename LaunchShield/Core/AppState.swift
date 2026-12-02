@@ -2210,9 +2210,15 @@ final class AppState: ObservableObject {
                 let isNetdisk = info.bundleID == LocalADBlockRule.dynamicSplashBundleID
                 let splash = isNetdisk ? LocalADBlockRule.resolveSelfSoldSplash(container: info.path, channel: self.channel) : nil
                 if isNetdisk { selfSoldSplash = splash }
+                let appScanStarted = Date().timeIntervalSince1970
                 var found = LocalADBlockRule.targets(container: info.path, channel: self.channel, splash: splash,
                                                  ownerBundleID: info.bundleID, ownerName: info.name,
                                                  onVisit: onVisit)
+                let appWalkMS = (Date().timeIntervalSince1970 - appScanStarted) * 1000
+                if let index = scanSet.firstIndex(where: { $0.bundleID == info.bundleID }) {
+                    _ = index
+                }
+                self.log("扫描耗时：\(info.name) 走访+匹配 \(String(format: "%.0f", appWalkMS)) ms，命中 \(found.count) 个素材，已看 \(filesVisited) 个文件", .info)
                 // 关联的共享组容器一并扫，素材算在所属应用名下。
                 let groups = info.isGroup ? [] : self.associatedGroups(for: info.bundleID)
                 for group in groups where !LocalADBlockRule.shouldIgnoreAppGroup(group.bundleID) {
