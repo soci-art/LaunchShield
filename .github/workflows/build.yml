@@ -71,7 +71,7 @@ jobs:
         run: |
           xcodebuild build \
             -project LaunchShield.xcodeproj \
-            -scheme LaunchShield \
+            -scheme LaunchShield-Release \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DD \
