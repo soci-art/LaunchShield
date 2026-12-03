@@ -3851,6 +3851,16 @@ DispatchQueue.main.async {
     // MARK: - Recipes
 
     /// LaunchHack 已定位的单个媒体资源：复核路径与文件指纹后，复用 LaunchShield 的备份、清零、冻结和 Recipe 守护链。
+    /// 备份记录里的 md5 是故意留空的（备份时不算、还原时才补算，见
+    /// BackupManager.backup 的注释），备份完要核对字节，只能跟存好的
+    /// blob 现算的 MD5 比——口径与还原路径一致（审查第 1 条）。
+    func backupBlobMD5(_ record: BackupRecord) throws -> String {
+        guard let blob = store.existingBlob(for: record.localFileName) else {
+            throw ChannelFailure("备份文件不存在，无法校验")
+        }
+        return try BackupManager.md5(of: blob)
+    }
+
     func importLaunchHackCandidate(bundleID: String, appName: String, relativePath: String,
                                    expectedSize: UInt64, expectedModifiedAt: Date,
                                    expectedMD5: String?,
@@ -3938,7 +3948,7 @@ DispatchQueue.main.async {
                                                            groupID: groupID,
                                                            channel: self.channel)
                 try self.store.registerBackup(record)
-                guard currentMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                guard currentMD5.caseInsensitiveCompare(try self.backupBlobMD5(record)) == .orderedSame else {
                     throw ChannelFailure("备份校验失败，未去除目标文件")
                 }
                 if wasImmutable { try self.channel.setImmutable(full, false) }
@@ -3948,10 +3958,10 @@ DispatchQueue.main.async {
                     throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
                 }
                 let preWriteMD5 = try self.channel.md5(full)
-                guard preWriteMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                guard preWriteMD5.caseInsensitiveCompare(currentMD5) == .orderedSame else {
                     throw ChannelFailure("备份后目标文件内容发生变化，已取消去除")
                 }
-                try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5)
+                try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: currentMD5)
                 var frozen = false
                 var freezeFailure: String?
                 do {
@@ -4147,7 +4157,7 @@ DispatchQueue.main.async {
                                                                groupID: recipe.groupID,
                                                                channel: self.channel)
                     try self.store.registerBackup(record)
-                    guard originalMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                    guard originalMD5.caseInsensitiveCompare(try self.backupBlobMD5(record)) == .orderedSame else {
                         throw ChannelFailure("备份后源文件内容发生变化，已取消重新去除")
                     }
                 }
@@ -4551,6 +4561,7 @@ DispatchQueue.main.async {
                 }
                 do {
                     let wasImmutable = self.channel.isImmutable(full)
+                    let sourceMD5 = try self.channel.md5(full)
                     let record = try self.backupManager.backup(path: full,
                                                                 relativePath: recipe.relativePath,
                                                                 bundleID: recipe.bundleID,
@@ -4558,6 +4569,12 @@ DispatchQueue.main.async {
                                                                 source: "复发重冻",
                                                                 groupID: recipe.groupID,
                                                                 channel: self.channel)
+                    // 先核对新备份的字节无误，再删旧记录、登记新记录：
+                    // 核对不过就当这次没备份，旧记录原样保留，不能出现
+                    // 「记录换了、操作却失败」（审查第 1 条）。
+                    guard sourceMD5.caseInsensitiveCompare(try self.backupBlobMD5(record)) == .orderedSame else {
+                        throw ChannelFailure("备份校验失败，已取消去除")
+                    }
                     self.store.file.backups.removeAll {
                         $0.bundleID == recipe.bundleID && $0.relativePath == recipe.relativePath && $0.groupID == recipe.groupID
                     }
@@ -4571,10 +4588,10 @@ DispatchQueue.main.async {
                             throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
                         }
                         let preWriteMD5 = try self.channel.md5(full)
-                        guard preWriteMD5.caseInsensitiveCompare(record.md5) == .orderedSame else {
+                        guard preWriteMD5.caseInsensitiveCompare(sourceMD5) == .orderedSame else {
                             throw ChannelFailure("备份后目标文件内容发生变化，已取消去除")
                         }
-                        try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5)
+                        try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: sourceMD5)
                         try self.channel.setImmutable(full, true)
                         guard self.channel.isImmutable(full) else { throw ChannelFailure("文件已去除，但冻结状态未能确认") }
                     } catch {
