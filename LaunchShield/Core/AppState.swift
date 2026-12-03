@@ -276,6 +276,8 @@ final class AppState: ObservableObject {
             if Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
                 self.availableVersion = info.version
                 self.availableDownloadURL = info.downloadURL
+                self.availableDownloadSize = info.assetSize
+                self.availableDownloadDigest = info.assetDigest
                 self.updateStatus = "有新版本 \(Self.remoteVersionText(info, currentVersion: current))"
                 self.versionGate = .lockedUpdate(Self.remoteVersionText(info, currentVersion: current))
                 // 不是最新版，所有操作都暂停，包括守护（Grace 定）。
@@ -460,6 +462,10 @@ final class AppState: ObservableObject {
     @Published var announcementPopupReady = false
     /// GitHub 最新正式版安装包的直达地址：查到新版时记下，下载时按三级顺序用。
     var availableDownloadURL: URL?
+    /// 跟 availableDownloadURL 同一份发行版的附件大小与摘要，
+    /// 下载完核对用（审查第 5 条）。
+    var availableDownloadSize: Int64 = 0
+    var availableDownloadDigest: String = ""
     @Published var downloadProgress: Double?
     @Published var downloadedIPA: URL?
     @Published var recipes: [Recipe] = []
@@ -5722,6 +5728,8 @@ DispatchQueue.main.async {
             UserDefaults.standard.set(stamp, forKey: "app.updateReminded")
             self.availableVersion = info.version
             self.availableDownloadURL = info.downloadURL
+            self.availableDownloadSize = info.assetSize
+            self.availableDownloadDigest = info.assetDigest
             self.updateStatus = "有新版本 \(Self.remoteVersionText(info, currentVersion: current))"
             self.presentUpdateAlert(.app)
             let remoteBuildText = info.build.map { "构建 \($0)" } ?? "构建未知"
@@ -5733,6 +5741,8 @@ DispatchQueue.main.async {
         updateStatus = "正在检查…"
         availableVersion = nil
         availableDownloadURL = nil
+        availableDownloadSize = 0
+        availableDownloadDigest = ""
         downloadedIPA = nil
         GitHubUpdate.fetchLatestForUpdate(includeKernel: checkKernelUpdates) { [weak self] info, message in
             guard let self = self else { return }
@@ -5748,6 +5758,8 @@ DispatchQueue.main.async {
                 self.updateStatus = "有新版本 \(remoteText)"
                 self.availableVersion = info.version
                 self.availableDownloadURL = info.downloadURL
+                self.availableDownloadSize = info.assetSize
+                self.availableDownloadDigest = info.assetDigest
                 self.alertText = "\(Self.editionLabel(info))有新版本：\(remoteText)。点「下载新版」就能下载，下载完分享出去签名。"
             } else {
                 self.updateStatus = "已是最新"
@@ -5762,7 +5774,9 @@ DispatchQueue.main.async {
     func downloadUpdate() {
         guard availableVersion != nil, let directURL = availableDownloadURL, downloadProgress == nil else { return }
         downloadProgress = 0
-        GitHubUpdate.downloadIPA(from: directURL, progress: { [weak self] value in
+        GitHubUpdate.downloadIPA(from: directURL, expectedSize: availableDownloadSize,
+                                 expectedDigest: availableDownloadDigest,
+                                 progress: { [weak self] value in
             self?.downloadProgress = value
         }, completion: { [weak self] url, message in
             guard let self = self else { return }
