@@ -5,8 +5,15 @@ import CryptoKit
 struct BackupManager {
     let store: LibraryStore
 
-    /// Backs the target's current bytes up with a streaming copy, then checks
-    /// the copy's MD5 against the source before returning the record.
+    /// Backs the target's current bytes up with a streaming copy (APFS clone
+    /// for large files). The source's identity (inode / size / mtime) is
+    /// verified before and after the copy, but the MD5 is deliberately NOT
+    /// computed here: the returned record's `md5` stays empty, and the digest
+    /// is only computed lazily at restore time. Reading every byte during a
+    /// bulk clear (tens of thousands of files) is what used to blow up the
+    /// process memory footprint, so callers must never compare against
+    /// `record.md5` right after backing up — hash the stored blob with
+    /// `BackupManager.md5(of:)` instead, like the restore path does.
     func backup(path: String,
                 relativePath: String,
                 bundleID: String,
