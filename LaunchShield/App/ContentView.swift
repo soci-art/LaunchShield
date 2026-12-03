@@ -780,7 +780,7 @@ struct ContentView: View {
                     Text("需要先全盘扫描一次")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color.primaryText)
-                    Text("这台设备读不到应用列表（系统把直接查的路关了）。全盘扫描能把所有应用找出来，大约要 \(max(1, Int(ceil(prompt.seconds / 60)))) 分钟，只用完整扫这一次，之后会记住；中途停下，下次能接着扫。扫描时请让应用留在前台，最好插着电。")
+                    Text("这台设备读不到应用列表（系统把直接查的路关了）。全盘扫描能把所有应用找出来，大约要 \(max(1, Int(ceil(prompt.seconds / 60)))) 分钟，只用完整扫这一次，之后会记住；中途把应用关掉，下次打开能接着扫；要是点了「停止」，下次得从头扫。扫描时请让应用留在前台，最好插着电。")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
