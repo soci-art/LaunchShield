@@ -5820,7 +5820,8 @@ DispatchQueue.main.async {
         return info.version
     }
 
-    private static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
+    /// 内部可见（非 private）是为了让单元测试能直接断言比较口径（审查第 7 条）。
+    static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
         let a = candidate.split(separator: ".").map { Int($0) ?? 0 }
         let b = current.split(separator: ".").map { Int($0) ?? 0 }
         for i in 0..<max(a.count, b.count) {
