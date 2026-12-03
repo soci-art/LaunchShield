@@ -899,6 +899,9 @@ final class AppState: ObservableObject {
         didBootstrap = true
 
         beginSessionTracking()
+        if UserDefaults.standard.bool(forKey: "ls.runSelfTest") {
+            log("自检：\(BackupSelfTest.run())", .notice)
+        }
         // 旧构建成功的写入也会把写前快照留在 Documents/Backups 里（现在成功即删），
         // 启动时顺手清掉两天以前的，别让它无限占空间。
         DispatchQueue.global(qos: .utility).async { wq_purge_stale_backups(2) }
@@ -3354,17 +3357,20 @@ final class AppState: ObservableObject {
                     let previous = self.store.file.backups
                     self.store.file.backups.removeAll { deletableIDs.contains($0.id) }
                     if self.store.save() {
+                        // blob 记录的字节在 blobs/ 下，不在「一条记录一个目录」里；
+                        // 只删目录的话，用户删完备份磁盘一点不回来（要等下次启动的
+                        // 垃圾回收）。两种格式各删各的。
                         var failedDirs = 0
                         for record in toDelete {
-                            do {
-                                let directory = self.store.backupDirectoryURL(for: record.id)
-                                if FileManager.default.fileExists(atPath: directory.path) {
-                                    try FileManager.default.removeItem(at: directory)
-                                }
-                            } catch { failedDirs += 1 }
+                            let target: URL? = record.storageKind == "blob"
+                                ? self.store.blobURL(for: record.localFileName)
+                                : self.store.backupDirectoryURL(for: record.id)
+                            guard let target, FileManager.default.fileExists(atPath: target.path) else { continue }
+                            do { try FileManager.default.removeItem(at: target) }
+                            catch { failedDirs += 1 }
                         }
                         if failedDirs > 0 {
-                            self.log("另有 \(failedDirs) 个备份目录未能清理。", .warning)
+                            self.log("另有 \(failedDirs) 个备份文件未能清理。", .warning)
                         }
                     } else {
                         self.store.file.backups = previous

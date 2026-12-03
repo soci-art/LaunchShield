@@ -370,12 +370,19 @@ BOOL wq_kernel_start(void)
         // read/write is up and the OOB window is still ours, so put every field
         // back now: leaving them armed means the next exit panics even though
         // this attempt was reported as a plain failure.
+        BOOL armed = kexploit_filter_armed() != 0;
         int repaired = kexploit_repair_poison();
-        int restored = kexploit_filter_armed() ? kexploit_filter_set(0) : 0;
+        int restored = armed ? kexploit_filter_set(0) : 0;
+        int leaked = kexploit_leaked_count();
         @synchronized (wq_kernel_lock()) {
-            gKernelQuiesced = (restored == 0);
+            // Same rule as the success path: only a real write-back counts.
+            gKernelQuiesced = (restored == 0 && armed);
         }
-        wq_log(@"kernel: stage 2 failed; icmp6 restore code=%d, %d leftover field(s) repaired (the corrupted sockets were leaked in stage 1, so quitting does not reboot)", restored, repaired);
+        wq_log(@"kernel: stage 2 failed; armed=%d restore=%d, %d field(s) repaired, %d socket(s) leaked",
+               armed ? 1 : 0, restored, repaired, leaked);
+        if (!armed || (leaked == 0 && repaired == 0)) {
+            wq_log(@"kernel: WARNING nothing was put back and no corrupted socket was leaked; quitting may reboot this device");
+        }
     }
     return active;
 }

@@ -354,7 +354,7 @@ struct BackupManager {
         return result
     }
 
-    private static func isSafeRelativePath(_ path: String) -> Bool {
+    fileprivate static func isSafeRelativePath(_ path: String) -> Bool {
         guard !path.isEmpty, path.count <= 512, !path.hasPrefix("/"), !path.contains("\\"),
               !path.unicodeScalars.contains(where: { $0.value == 0 }) else { return false }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
@@ -368,7 +368,7 @@ struct BackupManager {
         return !parts.isEmpty && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
-    private static func isSafeFileName(_ name: String) -> Bool {
+    fileprivate static func isSafeFileName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".."
             && !name.contains("/") && !name.contains("\\")
             && !name.unicodeScalars.contains(where: { $0.value == 0 })
@@ -440,5 +440,56 @@ struct BackupManager {
             hasher.update(data: Data(Self.md5Buffer[0..<count]))
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// 审计第 9 条：关键逻辑没有测试。这里放一组可在应用内跑的纯逻辑自检
+//（路径校验、MD5、写入额度的跨日与放行）。UserDefaults 里把
+// ls.runSelfTest 置 true 后启动一次即可，结果写进运行日志。
+enum BackupSelfTest {
+    static func run() -> String {
+        var failures: [String] = []
+
+        // 1) 路径校验：相对路径不能跳出容器，文件名不能带分隔符
+        if BackupManager.isSafeRelativePath("../etc/passwd") { failures.append("相对路径接受了 ../") }
+        if !BackupManager.isSafeRelativePath("Documents/a.png") { failures.append("相对路径拒绝了正常路径") }
+        if BackupManager.isSafeFileName("a/b") { failures.append("文件名接受了分隔符") }
+        if !BackupManager.isSafeFileName("a.png") { failures.append("文件名拒绝了正常名字") }
+
+        // 2) MD5：已知内容的摘要必须对得上，否则还原时的核对等于没有
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ls-selftest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        do {
+            try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            let file = tmp.appendingPathComponent("payload")
+            try Data("launchshield".utf8).write(to: file)
+            let digest = try BackupManager.md5(of: file)
+            if digest != "8502597bd03442aa3d93cfd8c4a44693" {
+                failures.append("MD5 不对：\(digest)")
+            }
+        } catch {
+            failures.append("MD5 计算抛错：\(error.localizedDescription)")
+        }
+
+        // 3) 写入额度：跨日归零、到线为真、放行后为假
+        let defaults = UserDefaults.standard
+        let savedDay = defaults.string(forKey: "ls.writeBudgetDay")
+        let savedBytes = defaults.object(forKey: "ls.writeBudgetBytes")
+        let savedOverride = defaults.string(forKey: "ls.writeBudgetOverrideDay")
+        defer {
+            defaults.set(savedDay, forKey: "ls.writeBudgetDay")
+            if let savedBytes { defaults.set(savedBytes, forKey: "ls.writeBudgetBytes") }
+            else { defaults.removeObject(forKey: "ls.writeBudgetBytes") }
+            defaults.set(savedOverride, forKey: "ls.writeBudgetOverrideDay")
+        }
+        defaults.set("1999-01-01", forKey: "ls.writeBudgetDay")
+        defaults.set(0, forKey: "ls.writeBudgetBytes")
+        WriteBudget.noteStreamed(Int64(WriteBudget.dailyLimit))
+        if !WriteBudget.exhausted { failures.append("额度到线却没有判定为用完") }
+        WriteBudget.overrideToday()
+        if WriteBudget.exhausted { failures.append("放行之后仍然判定为用完") }
+
+        return failures.isEmpty ? "PASS" : "FAIL：" + failures.joined(separator: "；")
     }
 }

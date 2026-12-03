@@ -75,7 +75,12 @@ final class LibraryStore {
         load()
         // 索引读不出来时不要扫 blob：这时 file.backups 是不完整的，按它去判
         // 「谁的字节没人引用」会把还记在损坏索引里的备份一起删掉。
-        if loadFailure == nil { collectGarbageBlobs() }
+        // 也不能在 init 里做：store 是 AppState 的存储属性，init 跑在主线程，
+        // 上万条备份时要遍历上万个 blob 目录，启动会明显变慢。
+        guard loadFailure == nil else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.collectGarbageBlobs()
+        }
     }
 
     func load() {

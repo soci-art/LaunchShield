@@ -12,7 +12,10 @@ struct BackupsView: View {
     @State private var appToRestore: String?
 
     var body: some View {
-        SheetPage("备份记录") {
+        // 每渲染一次只分组一次：appGroups 是计算属性，上万条备份时
+        // 每次访问都重新分组＋按应用排序，滚动会掉帧。
+        let groups = appGroups
+        return SheetPage("备份记录") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if state.backups.isEmpty {
@@ -23,13 +26,13 @@ struct BackupsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .panel()
                     } else {
-                        summaryCard
+                        summaryCard(groupCount: groups.count)
                         HStack(spacing: 10) {
                             framedButton("全部删除", tint: Color.red) { showDeleteAll = true }
                             framedButton("全部还原", tint: Color.accentCyan) { showRestoreAll = true }
                         }
                         VStack(spacing: 0) {
-                            ForEach(Array(appGroups.enumerated()), id: \.element.bundleID) { index, group in
+                            ForEach(Array(groups.enumerated()), id: \.element.bundleID) { index, group in
                                 if index > 0 {
                                     Divider().overlay(Color.primaryText.opacity(0.06)).padding(.leading, 60)
                                 }
@@ -101,9 +104,9 @@ struct BackupsView: View {
         }
     }
 
-    private var summaryCard: some View {
+    private func summaryCard(groupCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(appGroups.count) 个应用有备份")
+            Text("\(groupCount) 个应用有备份")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.primaryText)
             Text("共 \(state.backups.count) 份 · 占用约 \(Format.bytes(state.backups.reduce(0) { $0 + $1.originalSize }))")
