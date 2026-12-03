@@ -124,7 +124,7 @@ extension AppState {
         processAnnouncement(info)
     }
 
-    private func checkUpdateOnLaunch(completion: @escaping () -> Void = {}) {
+    func checkUpdateOnLaunch(completion: @escaping () -> Void = {}) {
         GitHubUpdate.fetchLatestForUpdate(includeKernel: checkKernelUpdates) { [weak self] info, _ in
             guard let self else { completion(); return }
             defer { completion() }
