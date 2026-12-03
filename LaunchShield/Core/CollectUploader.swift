@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// 收集箱：用户手动点上传才传。日志与识别数据都走这里，
 /// 服务器只存几天就自动删。应用里不放任何钥匙。
@@ -68,6 +69,10 @@ enum GitHubUpdate {
         let build: Int?
         let notes: String
         let downloadURL: URL
+        /// 发行版接口给的附件大小（字节）；取不到时为 0，下载后不核对这一项。
+        let assetSize: Int64
+        /// 发行版接口给的附件摘要（"sha256:…"）；老发行版没有时为空。
+        let assetDigest: String
         /// 发行版发布日期（yyyy-MM-dd），公告卡上显示用；取不到时为空。
         let publishedAt: String
         /// 这份发行版是不是预发行（Nightly）。
@@ -79,7 +84,7 @@ enum GitHubUpdate {
 
     private static let mirrors = ["https://gh.86419753.xyz/", "https://gh-proxy.com/", ""]
     private static let releasesAPI = "https://api.github.com/repos/soci-art/LaunchShield/releases/latest"
-    private static let releasesListAPI = "https://api.github.com/repos/soci-art/LaunchShield/releases?per_page=10"
+    private static let releasesListAPI = "https://api.github.com/repos/soci-art/LaunchShield/releases?per_page=100"
 
     /// 更新通道：各线工作流往 Info.plist 盖 LSUpdateChannel
     /// （prerelease / kernel），正式版不盖、按正式版查。三条线同仓
@@ -153,8 +158,9 @@ enum GitHubUpdate {
         return parseRelease(object)
     }
 
-    /// 预发行没有 /latest 接口：拉最近 10 个发行版，取第一个属于
-    /// 本通道（目标分支对得上）、预发行且非草稿的。
+    /// 预发行没有 /latest 接口：拉最近 100 个发行版，取第一个属于
+    /// 本通道（目标分支对得上）、预发行且非草稿的。三条线同仓发版，
+    /// 只拉 10 个时本线最新版会被别线的新版挤出窗口（审查第 4 条）。
     private static func parseChannelList(_ data: Data, target: String) -> VersionInfo? {
         guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
         for object in list {
@@ -188,6 +194,8 @@ enum GitHubUpdate {
                            build: parseBuild(from: body),
                            notes: body,
                            downloadURL: url,
+                           assetSize: (asset["size"] as? NSNumber)?.int64Value ?? 0,
+                           assetDigest: (asset["digest"] as? String) ?? "",
                            publishedAt: published,
                            isPrerelease: (object["prerelease"] as? Bool) ?? false,
                            targetBranch: (object["target_commitish"] as? String) ?? "")
@@ -203,14 +211,20 @@ enum GitHubUpdate {
     private static var activeDownloader: IPADownloader?
 
     /// 下载正式版 IPA 到本应用的文稿目录：按三级顺序试，
-    /// 哪条先下完用哪条，过程带进度回调。
+    /// 哪条先下完用哪条，过程带进度回调。下完先核对大小与摘要
+    /// （解析发行版时记下的附件信息），对不上就删掉换下一条线路，
+    /// 三条都对不上才报失败（审查第 5 条）。
     static func downloadIPA(from directURL: URL,
+                            expectedSize: Int64 = 0,
+                            expectedDigest: String = "",
                             progress: @escaping (Double) -> Void,
                             completion: @escaping (URL?, String) -> Void) {
-        downloadIPA(from: directURL, mirror: 0, progress: progress, completion: completion)
+        downloadIPA(from: directURL, mirror: 0, expectedSize: expectedSize,
+                    expectedDigest: expectedDigest, progress: progress, completion: completion)
     }
 
     private static func downloadIPA(from directURL: URL, mirror: Int,
+                                    expectedSize: Int64, expectedDigest: String,
                                     progress: @escaping (Double) -> Void,
                                     completion: @escaping (URL?, String) -> Void) {
         guard mirror < mirrors.count else {
@@ -219,15 +233,28 @@ enum GitHubUpdate {
         }
         let base = mirrors[mirror]
         guard let url = base.isEmpty ? directURL : URL(string: base + directURL.absoluteString) else {
-            downloadIPA(from: directURL, mirror: mirror + 1, progress: progress, completion: completion)
+            downloadIPA(from: directURL, mirror: mirror + 1, expectedSize: expectedSize,
+                        expectedDigest: expectedDigest, progress: progress, completion: completion)
             return
         }
         let downloader = IPADownloader(progress: progress) { file, message in
             if let file {
-                activeDownloader = nil
-                completion(file, "")
+                if let problem = verifyDownloadedIPA(file, expectedSize: expectedSize, expectedDigest: expectedDigest) {
+                    try? FileManager.default.removeItem(at: file)
+                    if mirror + 1 < mirrors.count {
+                        downloadIPA(from: directURL, mirror: mirror + 1, expectedSize: expectedSize,
+                                    expectedDigest: expectedDigest, progress: progress, completion: completion)
+                    } else {
+                        activeDownloader = nil
+                        completion(nil, problem)
+                    }
+                } else {
+                    activeDownloader = nil
+                    completion(file, "")
+                }
             } else if mirror + 1 < mirrors.count {
-                downloadIPA(from: directURL, mirror: mirror + 1, progress: progress, completion: completion)
+                downloadIPA(from: directURL, mirror: mirror + 1, expectedSize: expectedSize,
+                            expectedDigest: expectedDigest, progress: progress, completion: completion)
             } else {
                 activeDownloader = nil
                 completion(nil, message)
@@ -235,6 +262,41 @@ enum GitHubUpdate {
         }
         activeDownloader = downloader
         downloader.start(url: url)
+    }
+
+    /// 下载完核对大小与 SHA-256：中间线路串了包、错误页存成了安装包，
+    /// 都在这一关拦下。接口没给的项（老发行版没有摘要）跳过不拦。
+    /// 核对过返回 nil，否则返回一句失败原因。
+    private static func verifyDownloadedIPA(_ file: URL, expectedSize: Int64, expectedDigest: String) -> String? {
+        if expectedSize > 0 {
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber
+            guard size?.int64Value == expectedSize else {
+                return "下载的文件大小对不上，已放弃这一份"
+            }
+        }
+        let wanted = expectedDigest.hasPrefix("sha256:") ? String(expectedDigest.dropFirst("sha256:".count)) : ""
+        if !wanted.isEmpty {
+            guard let actual = sha256Hex(of: file) else {
+                return "下载的文件读不出来，无法校验"
+            }
+            guard actual.caseInsensitiveCompare(wanted) == .orderedSame else {
+                return "下载的文件校验对不上，已放弃这一份"
+            }
+        }
+        return nil
+    }
+
+    /// 流式算 SHA-256：一块固定缓冲区读完，不把整个安装包读进内存。
+    private static func sha256Hex(of file: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = (try? handle.read(upToCount: 1_048_576)) ?? nil
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -321,6 +383,15 @@ final class IPADownloader: NSObject, URLSessionDownloadDelegate {
                     didFinishDownloadingTo location: URL) {
         guard !finished else { return }
         finished = true
+        // 下载任务会把错误状态的正文也当文件交回来：先看状态码，
+        // 非 200 按失败处理，让上层换下一条线路，别把错误页存成
+        // 安装包（审查第 3 条）。
+        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
+            let message = http.statusCode == 404 ? "没找到这个安装包" : "服务器返回 \(http.statusCode)"
+            DispatchQueue.main.async { self.completion(nil, message) }
+            session.finishTasksAndInvalidate()
+            return
+        }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dest = docs.appendingPathComponent("LaunchShield-新版.ipa")
         do {
