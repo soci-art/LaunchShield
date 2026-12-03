@@ -268,6 +268,7 @@ final class AppState: ObservableObject {
                     self.stopForegroundRecurrenceMonitor()
                     self.log("版本确认失败：没连上，预发行版先锁定，联网后重新检查。", .warning)
                 }
+                self.maybeAutoStartFullScan()
                 return
             }
             self.handleAnnouncement(from: info)
@@ -293,6 +294,9 @@ final class AppState: ObservableObject {
                     self.startForegroundRecurrenceMonitor()
                 }
             }
+            // 版本这边一有定论，被按住的全盘扫描答复在这里补上：
+            // 确认是最新版就自动开扫；锁着的话里面自己会挡住。
+            self.maybeAutoStartFullScan()
         }
     }
     /// 当前目标的容器路径（异步刷新缓存，界面读这个，不在渲染时现算）。
@@ -649,6 +653,7 @@ final class AppState: ObservableObject {
             let seconds = (note.userInfo?["seconds"] as? NSNumber)?.doubleValue ?? 0
             self?.fullScanTotalIds = ids
             self?.fullScanPrompt = FullScanPrompt(ids: ids, seconds: seconds)
+            self?.maybeAutoStartFullScan()
         }
         NotificationCenter.default.addObserver(forName: Notification.Name("LSFullScanProgress"),
                                                object: nil, queue: .main) { [weak self] note in
@@ -665,11 +670,20 @@ final class AppState: ObservableObject {
         checkedIDs = Set(UserDefaults.standard.stringArray(forKey: "ls.checkedIDs") ?? [])
     }
 
-    /// 用户在全盘扫描确认卡上点了开始/先不：把答复递给底层等着的那条线。
+    /// 把答复递给底层等着的那条线。
     func answerFullScan(_ yes: Bool) {
         fullScanPrompt = nil
         if yes { fullScanProgress = (done: 0, total: fullScanTotalIds) }
         channel.answerFullScan(yes)
+    }
+
+    /// 需要全盘扫描就直接开扫（Grace 2026-12-03）：弹窗只给用户看
+    /// 进度，不再等点按——反正扫完才能用，问一句纯属多一步。版本
+    /// 锁没解开时先按住不答，解开后版本确认那边会再叫一次这里；
+    /// 后台快捷指令复查不自动开扫，维持原来的等答复。
+    func maybeAutoStartFullScan() {
+        guard fullScanPrompt != nil, !forceLocked, !editionMismatch, !headlessRun else { return }
+        answerFullScan(true)
     }
 
     func stopFullScan() {

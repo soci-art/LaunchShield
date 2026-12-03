@@ -196,9 +196,9 @@ extension View {
     }
 }
 
-/// 全盘扫描弹窗本体，跟 AppDialog 同一套样子：等确认时只有「开始
-/// 扫描」一个按钮（没有先不扫）；扫描中只有进度、没有按钮；扫完
-/// 弹窗自己消失，之前什么都点不了。
+/// 全盘扫描弹窗本体，跟 AppDialog 同一套样子。需要扫描就自动开扫
+/// （Grace 2026-12-03），弹窗从头到尾没有按钮：扫描中只有进度，
+/// 扫完自己消失；还没开扫的那一瞬显示转圈，出现即自动触发刷新。
 struct FullScanGateView: View {
     @ObservedObject var state: AppState
 
@@ -214,26 +214,13 @@ struct FullScanGateView: View {
                         .foregroundStyle(Color.accentCyan)
                 }
                 .frame(width: 52, height: 52)
-                if let prompt = state.fullScanPrompt {
-                    Text("需要先全盘扫描一次")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(Color.primaryText)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 13)
-                    Text("这台设备读不到应用列表（系统把直接查的路关了）。全盘扫描能把所有应用找出来，大约要 \(max(1, Int(ceil(prompt.seconds / 60)))) 分钟，只用完整扫这一次，之后会记住；中途停下，下次能接着扫。扫描时请让应用留在前台，最好插着电。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 9)
-                    startButton("开始扫描") { state.answerFullScan(true) }
-                } else if let progress = state.fullScanProgress {
+                if state.fullScanPrompt != nil || state.fullScanProgress != nil {
                     Text("正在全盘扫描，找齐所有应用…")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(Color.primaryText)
                         .multilineTextAlignment(.center)
                         .padding(.top, 13)
-                    if progress.total > 0 {
+                    if let progress = state.fullScanProgress, progress.total > 0 {
                         ProgressView(value: Double(progress.done), total: Double(progress.total))
                             .tint(Color.accentCyan)
                             .padding(.top, 14)
@@ -246,25 +233,37 @@ struct FullScanGateView: View {
                             .tint(Color.accentCyan)
                             .padding(.top, 14)
                     }
-                    Text("请保持应用在前台，切到后台扫描会暂停；扫完这个弹窗自动消失，就能正常用了。")
+                    Text("全盘扫描是把所有应用找齐的一步：第一次打开、系统更新后、或距上次扫描超过一周时都要扫一遍，约几分钟。请保持应用在前台，切到后台扫描会暂停；扫完这个弹窗自动消失，就能正常用了。")
                         .font(.system(size: 13))
                         .foregroundStyle(Color.secondaryText)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 9)
                 } else {
-                    Text("还没读到应用列表")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(Color.primaryText)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 13)
-                    Text("这台设备需要全盘扫描一次，才能把应用找齐。扫描完才能用。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 9)
-                    startButton("开始全盘扫描") { state.refreshContainers() }
+                    VStack(spacing: 0) {
+                        Text("还没读到应用列表")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(Color.primaryText)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 13)
+                        Text("这台设备需要全盘扫描一次，才能把应用找齐。正在开始扫描…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.secondaryText)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 9)
+                        ProgressView()
+                            .tint(Color.accentCyan)
+                            .padding(.top, 14)
+                    }
+                    .onAppear {
+                        // 列表空着又没在扫：这一帧就是「需要扫描」的
+                        // 凭据，直接触发刷新把扫描带起来，不让用户
+                        // 再点一次开始。
+                        if state.didLoadContainers, state.containers.isEmpty {
+                            state.refreshContainers(force: true)
+                        }
+                    }
                 }
             }
             .padding(22)
@@ -273,31 +272,6 @@ struct FullScanGateView: View {
             .frame(maxWidth: 340)
             .padding(.horizontal, 36)
         }
-    }
-
-    private func startButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button {
-            if signOK { action() }
-        } label: {
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.appBackground)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(Color.primaryText, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .padding(.top, 18)
-    }
-
-    /// 和主页 requireSign 同口径：签名认不出来时先弹提醒说明、
-    /// 不开始扫描（提醒出现时本弹窗先让开，提醒关掉再回来）。
-    private var signOK: Bool {
-        guard state.signMethod == nil else { return true }
-        state.noteSignGateBlocked()
-        state.alertText = "暂时无法自动识别签名方式，文件通道功能已暂停。请重新安装应用；如果仍无法识别，请导出运行日志排查。"
-        return false
     }
 }
 
