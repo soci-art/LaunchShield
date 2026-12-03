@@ -57,55 +57,12 @@ struct AppPickerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .panel()
                 } else if state.containers.isEmpty {
-                    if state.fullScanPrompt != nil {
-                        // 全盘扫描在等用户确认：确认卡在首页上，这个选择页
-                        // 盖着它，不说清的话用户只会一直干等。
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("这台设备需要全盘扫描一次，才能把应用找齐。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.secondaryText)
-                            Text("请关闭本页，在首页点「开始扫描」。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.secondaryText)
-                        }
+                    Text("正在读取应用列表…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondaryText)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .panel()
-                    } else if let progress = state.fullScanProgress {
-                        // 全盘扫描进行中（Grace 2026-12-03）：以前这里只有
-                        // 一句「正在读取应用列表…」，没进度没解释，用户等了
-                        // 九分钟以为坏了。把首页同款进度搬进来，再把为什么
-                        // 要扫、扫时别切后台说清。
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("正在全盘扫描，找齐所有应用…")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color.primaryText)
-                            if progress.total > 0 {
-                                ProgressView(value: Double(progress.done), total: Double(progress.total))
-                                    .tint(Color.accentCyan)
-                                Text("已扫 \(progress.done) / \(progress.total)")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Color.secondaryText)
-                            } else {
-                                ProgressView()
-                                    .tint(Color.accentCyan)
-                            }
-                            Text("全盘扫描是把所有应用找齐的一步：第一次打开、系统更新后、或距上次扫描超过一周时都要扫一遍，约几分钟。请保持应用在前台，切到后台扫描会暂停，扫完列表就会出来。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .panel()
-                    } else {
-                        Text("正在读取应用列表…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.secondaryText)
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .panel()
-                    }
                 }
 
                 ScrollView {
@@ -162,6 +119,7 @@ struct AppPickerView: View {
             .padding(20)
         }
         .appAlert(state)
+        .fullScanGate(state)
         .onAppear {
             // 打开选择页就强制刷一次：容器列表现在有 5 分钟缓存，
             // 不强制的话，刚装/刚删的应用要等缓存过期才看得到。
