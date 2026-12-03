@@ -1,0 +1,40 @@
+name: Verify build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 只做编译验证：用真机 SDK 把整个 App 编一遍，确认编得过、连得上。
+# 不打包、不发布、不动任何发行版。内核线没有单元测试目标，
+# 那个应用内自检（BackupSelfTest）只能在真机上开 ls.runSelfTest 跑。
+concurrency:
+  group: launchshield-kernel-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode 27
+        run: |
+          ls /Applications | grep -i Xcode || true
+          XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"; fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Build app (unsigned, verify only)
+        run: |
+          xcodebuild build \
+            -project LaunchShield.xcodeproj \
+            -scheme LaunchShield \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DD \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
