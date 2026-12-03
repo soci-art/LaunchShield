@@ -77,7 +77,8 @@ enum RulesStore {
     }
 
     /// 验证服务器和磁盘上的规则；规则只能包含容器内相对目录，不能携带路径跳转。
-    private static func isValid(_ rules: RulesFile) -> Bool {
+    /// 内部可见（非 private）是为了让单元测试能直接断言校验口径（审查第 7 条）。
+    static func isValid(_ rules: RulesFile) -> Bool {
         guard rules.version > 0,
               !rules.groups.isEmpty,
               rules.groups.count <= 100,
