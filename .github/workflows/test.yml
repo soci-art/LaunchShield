@@ -1,0 +1,41 @@
+name: Run unit tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 只跑测试，不构建发行包、不发布任何东西。与 build.yml 分开，
+# 免得测试问题挡住发版；想跑时在 Actions 页手动点一次。
+concurrency:
+  group: launchshield-tests
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode 27
+        run: |
+          ls /Applications | grep -i Xcode || true
+          XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"; fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Run unit tests
+        run: |
+          UDID="$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\(([0-9A-Fa-f-]+)\).*/\1/')"
+          echo "Using simulator $UDID"
+          xcodebuild test \
+            -project LaunchShield.xcodeproj \
+            -scheme LaunchShield \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
