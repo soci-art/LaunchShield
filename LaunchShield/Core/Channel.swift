@@ -109,9 +109,14 @@ final class Channel {
         } else {
             value = containerPath(for: bundleID)
         }
-        rootCacheLock.lock()
-        rootCache[key] = (path: value, at: now)
-        rootCacheLock.unlock()
+        // 空结果不进缓存：通道刚就绪、组容器还没列全时查到的「没找到」
+        // 只是暂时状态，缓存 5 分钟会让这段时间里配方全被误判为文件
+        // 不见了（审查第 6 条）。
+        if let value {
+            rootCacheLock.lock()
+            rootCache[key] = (path: value, at: now)
+            rootCacheLock.unlock()
+        }
         return value
     }
 
