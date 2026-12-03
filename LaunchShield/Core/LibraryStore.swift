@@ -226,7 +226,10 @@ final class LibraryStore {
     }
 
     /// 删掉没有任何记录引用的 blob（启动时和删除备份后跑一次）。
+    /// 索引读取失败时绝不回收：内存里的记录可能不完整，没被「引用」只是
+    /// 没读出来，真删了就是把全部备份字节清空（审查第 2 条）。
     func collectGarbageBlobs() {
+        guard loadFailure == nil else { return }
         lock.lock()
         let referenced = Set(file.backups.compactMap { record -> String? in
             record.storageKind == "blob" ? record.localFileName : nil
