@@ -3635,63 +3635,6 @@ DispatchQueue.main.async {
 
     /// 递归走一遍范围内的容器收集文件；keyword 非空时只收文件名命中的
     /// （上限 500 条），keyword 为空时全收（供大文件榜排序）。
-    /// 找广告第 0 步（只对单个目标应用）：先把缓存和临时文件清干净，
-    /// 再自动拍第一次快照当干净底子——广告图早就缓存好时，
-    /// 只有这样它重新下载的那一份才会在对比里现形。
-    /// 删是真删、不冻结；冻住的文件删不掉，自动跳过并计数。
-    func clearCacheBeforeSnapshot() {
-        guard !isBusy else { alertText = "当前有文件操作正在执行，请稍后再试。"; return }
-        guard requireChannel() else { return }
-        guard checkedIDs.isEmpty, targetChosen else {
-            alertText = "这一步只对单个应用用：先在「手动勾选」里只留一个应用。"
-            return
-        }
-        guard let info = containers.first(where: { $0.bundleID == target.bundleID }) ?? channel.container(for: target.bundleID) else {
-            alertText = "没找到\(target.name)的容器。"
-            return
-        }
-        isBusy = true
-        busyText = "正在清\(info.name)的缓存…"
-        work.async {
-            var deleted = 0
-            var skippedFrozen = 0
-            var failed = 0
-            for root in ["Library/Caches", "tmp"] {
-                var visited = 0
-                func walk(dir: String) {
-                    guard visited < 30000 else { return }
-                    guard let items = try? self.channel.children(of: dir) else { return }
-                    for item in items {
-                        visited += 1
-                        if item.isSymlink {
-                            continue
-                        } else if item.isDirectory {
-                            walk(dir: item.path)
-                        } else {
-                            do {
-                                try self.channel.delete(item.path)
-                                deleted += 1
-                            } catch {
-                                if self.channel.isImmutable(item.path) { skippedFrozen += 1 } else { failed += 1 }
-                            }
-                        }
-                    }
-                }
-                if let rootItem = self.channel.item(at: info.path + "/" + root),
-                   rootItem.isDirectory, !rootItem.isSymlink {
-                    walk(dir: rootItem.path)
-                }
-            }
-            DispatchQueue.main.async {
-                self.isBusy = false
-                self.busyText = ""
-                self.log("先清缓存：\(info.name) 删掉 \(deleted) 个缓存文件，冻住的跳过 \(skippedFrozen) 个，删不掉的 \(failed) 个", .notice)
-                self.takeSnapshot(before: true)
-                self.alertText = "缓存清完了，已顺手拍好第一次快照。现在去打开\(info.name)，让广告播一次，再回来拍第二次快照。"
-            }
-        }
-    }
-
     private func walkFoundFiles(scope: [ContainerInfo], keyword: String,
                                 onVisit: ((Int) -> Void)? = nil,
                                 onFound: ((FoundFile) -> Void)? = nil,
