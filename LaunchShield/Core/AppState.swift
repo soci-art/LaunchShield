@@ -616,7 +616,6 @@ final class AppState: ObservableObject {
     @Published var fullScanProgress: (done: Int64, total: Int64)?
     @Published var didLoadContainers = false
     private var fullScanTotalIds: Int64 = 0
-    private var fullScanStartedAt: TimeInterval = 0
 
     private var didBootstrap = false
     /// 第 103 条：快捷指令在后台唤起跑复查时置真，关掉拉图标这类
@@ -650,21 +649,12 @@ final class AppState: ObservableObject {
             let seconds = (note.userInfo?["seconds"] as? NSNumber)?.doubleValue ?? 0
             self?.fullScanTotalIds = ids
             self?.fullScanPrompt = FullScanPrompt(ids: ids, seconds: seconds)
-            self?.fullScanStartedAt = Date().timeIntervalSince1970
-            self?.log("全盘扫描开始：预计 \(ids) 个文件 id，系统估计 \(String(format: "%.0f", seconds)) 秒", .notice)
-            // 不要在确认回调里同步查 lsStorePath：那条路径会走原生扫描锁，
-            // 主线程在这里等它，扫描线程又在等用户确认，启动即卡死。
-
         }
         NotificationCenter.default.addObserver(forName: Notification.Name("LSFullScanProgress"),
                                                object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
             if (note.userInfo?["finished"] as? NSNumber)?.boolValue ?? false {
-                let elapsed = Date().timeIntervalSince1970 - self.fullScanStartedAt
-                self.log("全盘扫描完成：\(self.fullScanTotalIds) 个 id，用时 \(String(format: "%.1f", elapsed)) 秒，平均 \(String(format: "%.0f", elapsed > 0 ? Double(self.fullScanTotalIds) / elapsed : 0)) 个/秒", .info)
                 self.fullScanProgress = nil
-                // 扫描结束后在串行工作队列里只读探测 csstore（实现见 probeCSStore）。
-                self.work.async { [weak self] in self?.probeCSStore() }
             } else {
                 let done = (note.userInfo?["done"] as? NSNumber)?.int64Value ?? 0
                 let total = (note.userInfo?["total"] as? NSNumber)?.int64Value ?? 0
@@ -684,24 +674,6 @@ final class AppState: ObservableObject {
 
     func stopFullScan() {
         channel.stopFullScan()
-    }
-
-    // 只读探测 csstore：记 lsStorePath 可用性、文件大小与头部 16 字节，不解析。
-    // 只能在工作队列里调：它会走原生扫描锁，绝不能在主线程/确认回调里碰。
-    private func probeCSStore() {
-        guard let store = channel.lsStorePath() else {
-            log("csstore 探测：lsStorePath 不可用，继续用全盘枚举", .warning)
-            return
-        }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: store)
-        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
-        var header = ""
-        if let handle = FileHandle(forReadingAtPath: store) {
-            let data = handle.readData(ofLength: 16)
-            header = data.map { String(format: "%02x", $0) }.joined()
-            try? handle.close()
-        }
-        log("csstore 探测：可用，大小 \(size) 字节，头部 \(header)", .info)
     }
 
     // MARK: - Derived values

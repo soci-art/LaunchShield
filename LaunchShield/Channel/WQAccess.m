@@ -3995,29 +3995,6 @@ static NSArray<NSString *> *wq_shared_children(NSString *base, fsid_t fsid, WQSc
 }
 
 
-// 直接列容器目录：一次 readdir 拿到所有子项，成功就完全跳过按 inode 的
-// 全盘 fsgetpath（18M 次系统调用）。失败（无权限）返回 nil，回退旧全扫。
-static NSArray<NSString *> *wq_direct_children(NSString *base)
-{
-    const char *root = base.fileSystemRepresentation;
-    DIR *dp = opendir(root);
-    if (!dp) return nil;
-    NSMutableArray<NSString *> *out = [NSMutableArray new];
-    struct dirent *entry;
-    while ((entry = readdir(dp)) != NULL) {
-        if (entry->d_name[0] == '.' && (entry->d_name[1] == '\0' ||
-            (entry->d_name[1] == '.' && entry->d_name[2] == '\0'))) continue;
-        if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
-        NSString *path = [base stringByAppendingPathComponent:[NSString stringWithUTF8String:entry->d_name]];
-        struct stat st = {0};
-        if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        [out addObject:path];
-    }
-    closedir(dp);
-    [out sortUsingSelector:@selector(compare:)];
-    return out.count ? out : nil;
-}
-
 NSArray<NSString *> *wq_enumerate(NSString *dir, int64_t maxInode, WQScanCancellation *cancellation,
                                   void (^progress)(int64_t, int64_t, NSUInteger))
 {
@@ -4064,16 +4041,6 @@ NSArray<NSString *> *wq_enumerate(NSString *dir, int64_t maxInode, WQScanCancell
             if (progress) progress(1, 1, groups.count);
             return groups;
         }
-    }
-    if (dynamicBound) {
-        NSArray<NSString *> *direct = wq_direct_children(base);
-        if (direct.count) {
-            wq_log(@"enumerate %@: %lu containers listed directly (skipped the inode scan)",
-                   dir, (unsigned long)direct.count);
-            if (progress) progress(1, 1, direct.count);
-            return direct;
-        }
-        wq_log(@"enumerate %@: direct listing unavailable; falling back to the inode scan", dir);
     }
     int64_t probeInode = 0;
     if (dynamicBound) {
