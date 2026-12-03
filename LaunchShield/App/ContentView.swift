@@ -60,6 +60,9 @@ struct ContentView: View {
                         fastModeToggle
                             .disabled(state.editionMismatch || state.forceLocked)
                             .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                        fullScanCards
+                            .disabled(state.editionMismatch || state.forceLocked)
+                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         flowSection
                             .disabled(state.editionMismatch || state.forceLocked)
                             .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
@@ -106,7 +109,6 @@ struct ContentView: View {
         }
         .appAlert(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
         .updateAlert(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
-        .fullScanGate(state, active: !(showCheckPicker || showWhitelist || showTutorial || showAnnouncement || showLaunchHack || showRecipes || showBackups || showLogs))
         .onChange(of: scenePhase) { _, phase in
             // 回到前台时补查一次更新提醒（节流在 AppState 里）：
             // 发版时应用正开着的情况，靠这次补查才不会漏弹。
@@ -647,6 +649,95 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+
+    // MARK: - Full scan (iOS 26 fallback)
+
+    /// iOS 26 这类系统上直接查不到应用列表，底层要先全盘扫描一次：
+    /// 确认卡（开始/先不）、进度卡（可停止）、还没扫时的入口卡，三选一。
+    private var fullScanCards: some View {
+        Group {
+            if let prompt = state.fullScanPrompt {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("需要先全盘扫描一次")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primaryText)
+                    Text("这台设备读不到应用列表（系统把直接查的路关了）。全盘扫描能把所有应用找出来，大约要 \(max(1, Int(ceil(prompt.seconds / 60)))) 分钟，只用完整扫这一次，之后会记住；中途停下，下次能接着扫。扫描时请让应用留在前台，最好插着电。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
+                        Button { state.answerFullScan(false) } label: {
+                            Text("先不扫")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color.primaryText)
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(Color.primaryText.opacity(0.08), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Button { if requireSign() { state.answerFullScan(true) } } label: {
+                            Text("开始扫描")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color.appBackground)
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(Color.primaryText, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else if let progress = state.fullScanProgress {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("正在全盘扫描，找齐所有应用…")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primaryText)
+                    if progress.total > 0 {
+                        ProgressView(value: Double(progress.done), total: Double(progress.total))
+                            .tint(Color.accentCyan)
+                        Text("已扫 \(progress.done) / \(progress.total)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.secondaryText)
+                    } else {
+                        ProgressView()
+                            .tint(Color.accentCyan)
+                    }
+                    Button { state.stopFullScan() } label: {
+                        Text("停止")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.primaryText)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Color.primaryText.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .panel(radius: 16)
+            } else if state.didLoadContainers && state.containers.isEmpty && state.channelReady {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("还没读到应用列表")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primaryText)
+                    Text("这台设备需要全盘扫描一次，才能把应用找齐。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondaryText)
+                    Button { if requireSign() { state.refreshContainers() } } label: {
+                        Text("开始全盘扫描")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.appBackground)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Color.primaryText, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
+    }
 
     // MARK: - Target
 
