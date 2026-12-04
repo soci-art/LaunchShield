@@ -612,7 +612,7 @@ final class AppState: ObservableObject {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let build = info?["CFBundleVersion"] as? String ?? "1"
-        return "\(version) (\(build))"
+        return "\(version)(\(build))"
     }
 
     /// 本机这份的构建号（检测更新时跟远端比同版本谁更新）。
@@ -882,7 +882,7 @@ final class AppState: ObservableObject {
         GitHubUpdate.fetchLatest { [weak self] info, _ in
             guard let self, !answered else { return }
             answered = true
-            let current = self.appVersionText.components(separatedBy: " ").first ?? "0.1.0"
+            let current = self.appVersionText.components(separatedBy: "(").first ?? "0.1.0"
             if let info, !Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
                 self.performShortcutRecheck(completion: completion)
             } else {
