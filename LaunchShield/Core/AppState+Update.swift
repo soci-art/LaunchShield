@@ -31,7 +31,7 @@ extension AppState {
                 return
             }
             self.handleAnnouncement(from: info)
-            let current = self.appVersionText.components(separatedBy: " ").first ?? "0.1.0"
+            let current = self.appVersionText.components(separatedBy: "(").first ?? "0.1.0"
             let remoteBuildText = info.build.map { "构建 \($0)" } ?? "构建未知"
             self.log("检测更新：\(Self.editionLabel(info)) \(info.version)（\(remoteBuildText)），当前 \(current)（构建 \(self.appBuildNumber)）", .info)
             if Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
@@ -130,7 +130,7 @@ extension AppState {
             defer { completion() }
             guard let info else { return }
             self.handleAnnouncement(from: info)
-            let current = self.appVersionText.components(separatedBy: " ").first ?? "0.1.0"
+            let current = self.appVersionText.components(separatedBy: "(").first ?? "0.1.0"
             guard Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) else { return }
             let day = DateFormatter()
             day.dateFormat = "yyyy-MM-dd"
@@ -163,7 +163,7 @@ extension AppState {
                 return
             }
             self.handleAnnouncement(from: info)
-            let current = self.appVersionText.components(separatedBy: " ").first ?? "0.1.0"
+            let current = self.appVersionText.components(separatedBy: "(").first ?? "0.1.0"
             if Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
                 let remoteText = Self.remoteVersionText(info, currentVersion: current)
                 self.updateStatus = "有新版本 \(remoteText)"
@@ -222,11 +222,11 @@ extension AppState {
         return info.isPrerelease ? "预发行" : "正式版"
     }
 
-    /// 展示用的远端版本字样：同版本新构建写成「0.1.6（构建 2）」，
+    /// 展示用的远端版本字样：同版本新构建写成「0.1.6(2)」，
     /// 免得用户看不出跟手里那份有什么区别。
     private static func remoteVersionText(_ info: GitHubUpdate.VersionInfo, currentVersion: String) -> String {
         if info.version == currentVersion, let build = info.build {
-            return "\(info.version)（构建 \(build)）"
+            return "\(info.version)(\(build))"
         }
         return info.version
     }
