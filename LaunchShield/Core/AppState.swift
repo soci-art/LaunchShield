@@ -234,7 +234,7 @@ final class AppState: ObservableObject {
         case lockedUnverified       // 查不到，没确认成
     }
 
-    @Published private(set) var versionGate: VersionGate = .checking
+    @Published var versionGate: VersionGate = .checking
 
     /// 锁着的时候，界面除「应用更新」外全部不可操作
     /// （和版本不对应置灰同款，ContentView 共用这一个判断）。
