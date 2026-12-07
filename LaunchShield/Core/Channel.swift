@@ -62,16 +62,69 @@ final class Channel {
     /// 丢掉应用/共享组容器缓存（底层 5 分钟 TTL 之外的手动失效点）。
     func invalidateContainers() {
         raw.invalidateContainers()
+        // 底层还有两层没人清：共享容器扫描的结果（10 分钟一变）和应用名/
+        // 分类目录（进程内只建一次）。只清最外面那层的话，刚装好的 App
+        // 要等十分钟或者重启应用才会出现在列表里——wq_enumerate_invalidate
+        // 的注释就写着「Call on a user's refresh」，但仓库里一直没人调它。
+        wq_app_catalog_invalidate()
+        invalidateSharedScan()
         rootCacheLock.lock()
         rootCache.removeAll()
         rootCacheLock.unlock()
     }
 
+    /// 共享扫描一次要跑一阵，清一次就作废一次正在跑的结果，所以 30 秒内
+    /// 只清一次；这中间新装的 App 由 containers(force:) 里那次现读兜住。
+    private func invalidateSharedScan() {
+        let now = Date().timeIntervalSince1970
+        sharedScanLock.lock()
+        let tooSoon = now - lastSharedScanInvalidation < 30
+        if !tooSoon { lastSharedScanInvalidation = now }
+        sharedScanLock.unlock()
+        guard !tooSoon else { return }
+        wq_enumerate_invalidate()
+    }
+
+    private let sharedScanLock = NSLock()
+    private var lastSharedScanInvalidation: TimeInterval = 0
+
     func containers(force: Bool = false) -> [ContainerInfo] {
         if force { invalidateContainers() }
-        return raw.appContainers().map {
+        let items = raw.appContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "")
         }
+        // 容器列表本身是缓存：刚装的 App 不在里面。强制刷新时再补一次现读。
+        return force ? items + newlyInstalledContainers(excluding: items) : items
+    }
+
+    /// 现读一遍 LaunchServices 数据库，把缓存里还没有的应用容器补进来。
+    /// 这个文件每次安装都会变；走 worse_query 时容器根目录列不出来、MCM
+    /// 那条按类的查询在 iOS 27.2 上又是空的，这是少数还能现读的来源。
+    private func newlyInstalledContainers(excluding items: [ContainerInfo]) -> [ContainerInfo] {
+        guard let paths = wq_ls_container_paths(nil) else { return [] }
+        let roots: Set<String> = ["/private/var/mobile/Containers/Data/Application",
+                                  "/private/var/mobile/Containers/Data/PluginKitPlugin"]
+        let names = wq_app_display_names()
+        var seenIDs = Set(items.map(\.bundleID))
+        var seenPaths = Set(items.map(\.path))
+        var extra: [ContainerInfo] = []
+        for entry in paths {
+            var path = (entry as NSString).standardizingPath
+            if path.hasPrefix("/var/") { path = "/private" + path }
+            guard roots.contains((path as NSString).deletingLastPathComponent),
+                  !seenPaths.contains(path) else { continue }
+            var st = stat()
+            guard wq_stat(path, &st), (st.st_mode & 0o170000) == 0o040000 else { continue }
+            guard let bundleID = wq_bundle_id_for_container(path) ?? wq_container_label(path),
+                  !bundleID.isEmpty, !bundleID.contains(".."),
+                  !seenIDs.contains(bundleID) else { continue }
+            extra.append(ContainerInfo(bundleID: bundleID, path: path,
+                                       name: names[bundleID] ?? wq_display_name(bundleID) ?? bundleID,
+                                       isSystem: bundleID.hasPrefix("com.apple."), category: ""))
+            seenIDs.insert(bundleID)
+            seenPaths.insert(path)
+        }
+        return extra
     }
 
     func groupContainers(force: Bool = false) -> [ContainerInfo] {
