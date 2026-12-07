@@ -10,6 +10,8 @@ struct AppPickerView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var query = ""
+    @State private var manualBundleID = ""
+    @State private var resolving = false
 
     private var filtered: [ContainerInfo] {
         // 第 61 条：切换目标应用时不显示系统应用。过滤走应用层
@@ -48,6 +50,33 @@ struct AppPickerView: View {
                 .padding(.horizontal, 14)
                 .frame(height: 44)
                 .panel(radius: 14)
+
+                // 列表里没有的应用走这条：容器没被登记/映射时，列表里
+                // 永远不会出现它，但按 Bundle ID 直接问容器管理器、
+                // 再退到「列容器根目录逐个比元数据」，通常还能定位到。
+                if mode == .target {
+                    HStack(spacing: 8) {
+                        Image(systemName: "number")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.secondaryText)
+                        TextField("直接输入 Bundle ID 定位（列表里没有的应用）", text: $manualBundleID)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(Color.primaryText)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .onSubmit { resolveManual() }
+                        Button(action: resolveManual) {
+                            Text(resolving ? "定位中…" : "定位")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(resolving ? Color.secondaryText : Color.accentCyan)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(resolving || manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .panel(radius: 14)
+                }
 
                 if !state.channelReady {
                     Text(state.channel.unavailableReason)
@@ -123,6 +152,28 @@ struct AppPickerView: View {
             // 打开选择页就强制刷一次：容器列表现在有 5 分钟缓存，
             // 不强制的话，刚装/刚删的应用要等缓存过期才看得到。
             state.refreshContainers(force: true)
+        }
+    }
+
+    /// 按 Bundle ID 直接定位应用：列表是从 .csstore 映射来的，映射不到
+    /// 的应用（刚装的、记录版式没认出来的）在里面永远不出现。这里绕过
+    /// 列表，直接让底层去问容器管理器，再退到「列容器根目录 + 逐个比
+    /// 元数据」。定位成功就直接选它，扫描、找广告都照常走。
+    private func resolveManual() {
+        let identifier = manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identifier.isEmpty, !resolving else { return }
+        resolving = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = state.channel.container(for: identifier)
+            DispatchQueue.main.async {
+                resolving = false
+                guard let found else {
+                    state.alertText = "找不到 \(identifier) 的数据容器：系统没有为它登记容器，或者它跑在别的应用的容器里。导出的日志里会有 container lookup 那一行和具体原因。"
+                    return
+                }
+                state.select(found)
+                dismiss()
+            }
         }
     }
 
