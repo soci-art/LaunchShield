@@ -3733,6 +3733,42 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *wq_containers_from_ls_st
 }
 
 
+// LaunchServices 那张表只映射了它自己的一部分容器（设备日志：1799 条路径
+// 里映射出 381 条）。没被映射的容器对任何调用方都是不存在的——应用就这样
+// 从列表里消失。如果之前存过 id 扫描结果，就把它的路径并进来：读的是存好
+// 的那份，不重扫、不额外等、也不会再弹一次全盘扫描。
+static NSDictionary<NSString *, NSArray<NSString *> *> *wq_merge_saved_scan_paths(
+    NSDictionary<NSString *, NSArray<NSString *> *> *fromStore, NSArray<NSString *> *roots, fsid_t fsid)
+{
+    if (!fromStore.count || !roots.count) return nil;
+    int64_t probe = 0;
+    int64_t maxInode = wq_volume_max_inode(fsid, &probe);
+    if (maxInode <= 0) return nil;
+    NSString *whyFull = nil;
+    NSDictionary *cache = wq_scan_cache_load(fsid, probe, NSDate.date.timeIntervalSince1970, &whyFull);
+    if (![cache isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *saved = cache[@"roots"];
+    if (![saved isKindOfClass:NSDictionary.class] || !saved.count) return nil;
+    NSMutableDictionary *result = [fromStore mutableCopy];
+    NSUInteger added = 0;
+    for (NSString *root in roots) {
+        NSDictionary *known = saved[root];
+        if (![known isKindOfClass:NSDictionary.class] || !known.count) continue;
+        NSMutableOrderedSet *all = [NSMutableOrderedSet orderedSetWithArray:result[root] ?: @[]];
+        NSUInteger before = all.count;
+        NSUInteger stale = 0;
+        NSArray *extra = wq_existing_containers(known.allKeys, &stale);
+        [all addObjectsFromArray:extra];
+        if (all.count == before) continue;
+        result[root] = [all.array sortedArrayUsingSelector:@selector(compare:)];
+        added += all.count - before;
+    }
+    if (!added) return nil;
+    wq_log(@"scan: the saved id scan had %lu containers the LaunchServices table did not map; merged",
+           (unsigned long)added);
+    return result;
+}
+
 // inodeOnly: skip the container manager and LaunchServices shortcuts and scan
 // ids (iOS 26 Internal Daemons, which no database lists).
 static NSDictionary<NSString *, NSArray<NSString *> *> *wq_run_shared_scan(fsid_t fsid, qos_class_t qos, BOOL inodeOnly, WQScanDemand *demand)
@@ -3770,7 +3806,7 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *wq_run_shared_scan(fsid_
             if (progress) progress(done, total, 0);
         };
         NSDictionary *fromStore = wq_containers_from_ls_store(roots, fsid, qos, report, demand);
-        if (fromStore) return fromStore;
+        if (fromStore) return wq_merge_saved_scan_paths(fromStore, roots, fsid) ?: fromStore;
     }
     }
 inodeScan:;
