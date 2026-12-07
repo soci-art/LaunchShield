@@ -85,17 +85,21 @@ final class Channel {
     }
 
     /// 现读一遍 LaunchServices 数据库，把缓存里还没有的应用容器补进来。
-    /// 这个文件每次安装都会变；走 worse_query 时容器根目录列不出来、MCM
-    /// 那条按类的查询在 iOS 27.2 上又是空的，这是少数还能现读的来源。
+    /// 两个来源：解析出来的路径映射（只覆盖一部分容器），以及直接从数据库
+    /// 文件字节里扫出来的容器路径——解析器解不出来的记录（新装的应用最常
+    /// 见）在文件里照样是明文路径，扫字节就能捞到。走 worse_query 时容器
+    /// 根目录列不出来、MCM 与 LaunchServices API 在 iOS 27.2 上都返回空，
+    /// 这里是唯一还能现读的来源。
     private func newlyInstalledContainers(excluding items: [ContainerInfo]) -> [ContainerInfo] {
-        guard let paths = wq_ls_container_paths(nil) else { return [] }
-        let roots: Set<String> = ["/private/var/mobile/Containers/Data/Application",
-                                  "/private/var/mobile/Containers/Data/PluginKitPlugin"]
+        let roots = ["/private/var/mobile/Containers/Data/Application",
+                     "/private/var/mobile/Containers/Data/PluginKitPlugin"]
+        var candidates = Set(wq_ls_container_paths(nil) ?? [])
+        candidates.formUnion(containerPathsFromStore(roots: roots))
         let names = wq_app_display_names()
         var seenIDs = Set(items.map(\.bundleID))
         var seenPaths = Set(items.map(\.path))
         var extra: [ContainerInfo] = []
-        for entry in paths {
+        for entry in candidates {
             var path = (entry as NSString).standardizingPath
             if path.hasPrefix("/var/") { path = "/private" + path }
             guard roots.contains((path as NSString).deletingLastPathComponent),
@@ -112,6 +116,43 @@ final class Channel {
             seenPaths.insert(path)
         }
         return extra
+    }
+
+    /// 直接扫 LaunchServices 数据库文件的字节，取出容器根目录下的所有
+    /// UUID 容器路径。文件里这些路径是明文字符串，和解析器的映射无关：
+    /// 解析器只映射了其中一部分（日志里 381 / 1799），没被映射的那些
+    /// 应用在列表里从来就不存在，新装的、侧载的最容易落进去。
+    private func containerPathsFromStore(roots: [String]) -> [String] {
+        guard let store = wq_ls_store_path() else { return [] }
+        guard let data = try? read(store, maxBytes: 64 * 1024 * 1024), data.count > 64 else { return [] }
+        let bytes = [UInt8](data)
+        var found: [String] = []
+        for root in roots {
+            let suffix = root.hasPrefix("/private/var") ? String(root.dropFirst("/private/var".count)) : root
+            let needle = [UInt8](suffix.utf8)
+            guard !needle.isEmpty, bytes.count > needle.count + 36 else { continue }
+            let lastStart = bytes.count - needle.count - 36
+            var index = 0
+            while index <= lastStart {
+                if bytes[index] != needle[0] { index += 1; continue }
+                var matched = true
+                var offset = 1
+                while offset < needle.count {
+                    if bytes[index + offset] != needle[offset] { matched = false; break }
+                    offset += 1
+                }
+                let start = index + needle.count
+                if !matched { index += 1; continue }
+                if let uuid = String(bytes: bytes[start..<(start + 36)], encoding: .ascii),
+                   UUID(uuidString: uuid) != nil {
+                    found.append(root + "/" + uuid.uppercased())
+                    index = start + 36
+                } else {
+                    index = start
+                }
+            }
+        }
+        return Array(Set(found))
     }
 
     func groupContainers(force: Bool = false) -> [ContainerInfo] {
