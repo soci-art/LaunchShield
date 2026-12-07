@@ -54,29 +54,28 @@ struct AppPickerView: View {
                 // 列表里没有的应用走这条：容器没被登记/映射时，列表里
                 // 永远不会出现它，但按 Bundle ID 直接问容器管理器、
                 // 再退到「列容器根目录逐个比元数据」，通常还能定位到。
-                if mode == .target {
-                    HStack(spacing: 8) {
-                        Image(systemName: "number")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color.secondaryText)
-                        TextField("直接输入 Bundle ID 定位（列表里没有的应用）", text: $manualBundleID)
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundStyle(Color.primaryText)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .onSubmit { resolveManual() }
-                        Button(action: resolveManual) {
-                            Text(resolving ? "定位中…" : "定位")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(resolving ? Color.secondaryText : Color.accentCyan)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(resolving || manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                // 三种模式都有：单目标选中就走，勾选模式勾上并留在本页。
+                HStack(spacing: 8) {
+                    Image(systemName: "number")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.secondaryText)
+                    TextField("直接输入 Bundle ID 定位（列表里没有的应用）", text: $manualBundleID)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Color.primaryText)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { resolveManual() }
+                    Button(action: resolveManual) {
+                        Text(resolving ? "定位中…" : "定位")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(resolving ? Color.secondaryText : Color.accentCyan)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .panel(radius: 14)
+                    .buttonStyle(.plain)
+                    .disabled(resolving || manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .panel(radius: 14)
 
                 if !state.channelReady {
                     Text(state.channel.unavailableReason)
@@ -171,8 +170,22 @@ struct AppPickerView: View {
                     state.alertText = "找不到 \(identifier) 的数据容器：系统没有为它登记容器，或者它跑在别的应用的容器里。导出的日志里会有 container lookup 那一行和具体原因。"
                     return
                 }
-                state.select(found)
-                dismiss()
+                // 勾选和扫描都从 state.containers 里取容器，列表没有它就得
+                // 先补进去，否则勾上了也扫不到它。
+                if !state.containers.contains(where: { $0.bundleID == found.bundleID }) {
+                    state.containers.append(found)
+                }
+                switch mode {
+                case .target:
+                    state.select(found)
+                    dismiss()
+                case .launchHack:
+                    state.selectLaunchHackTarget(found)
+                    dismiss()
+                case .check:
+                    state.toggleChecked(found.bundleID)
+                    manualBundleID = ""
+                }
             }
         }
     }
