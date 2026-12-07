@@ -22,7 +22,7 @@ struct LogsView: View {
                     actionButton("复制全部", symbol: "doc.on.doc") {
                         UIPasteboard.general.string = state.exportLogText()
                     }
-                    actionButton("导出", symbol: "square.and.arrow.up") {
+                    actionButton("导出日志", symbol: "square.and.arrow.up") {
                         showExportOptions = true
                     }
                     actionButton("清空", symbol: "trash") {
