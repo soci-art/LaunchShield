@@ -93,8 +93,11 @@ final class Channel {
         let items = raw.appContainers().map {
             ContainerInfo(bundleID: $0.identifier, path: $0.path, name: $0.name, isSystem: $0.isSystem, category: $0.category ?? "")
         }
+        // 手动定位过的应用（映射不到的那些）刷新后要回到列表里，否则勾选
+        // 状态还在、容器却没了，扫描会当它不存在。
+        let merged = items + rememberedContainers(excluding: items)
         // 容器列表本身是缓存：刚装的 App 不在里面。强制刷新时再补一次现读。
-        return force ? items + newlyInstalledContainers(excluding: items) : items
+        return force ? merged + newlyInstalledContainers(excluding: merged) : merged
     }
 
     /// 现读一遍 LaunchServices 数据库，把缓存里还没有的应用容器补进来。
@@ -168,6 +171,47 @@ final class Channel {
         return Array(Set(found))
     }
 
+    /// 按 Bundle ID 定位成功的容器记一笔。列表来自 .csstore 映射，映射不到的
+    /// 应用刷新一次就又不见了：勾选状态还在、容器没了，扫描会当它不存在。
+    /// 只记标识和路径，每次刷新按磁盘实际存在复核，应用删掉就自动掉出去。
+    private func rememberContainer(bundleID: String, path: String) {
+        guard !bundleID.isEmpty, !path.isEmpty else { return }
+        var stored = rememberedContainerMap()
+        if stored[bundleID] == path { return }
+        if stored.count > 256 { stored.removeAll() }
+        stored[bundleID] = path
+        UserDefaults.standard.set(stored, forKey: Self.rememberedContainersKey)
+    }
+
+    private func rememberedContainerMap() -> [String: String] {
+        (UserDefaults.standard.dictionary(forKey: Self.rememberedContainersKey) as? [String: String]) ?? [:]
+    }
+
+    /// 把记下来的容器补回列表；磁盘上已经不存在的顺手清掉。
+    private func rememberedContainers(excluding items: [ContainerInfo]) -> [ContainerInfo] {
+        let stored = rememberedContainerMap()
+        guard !stored.isEmpty else { return [] }
+        let known = Set(items.map(\.bundleID))
+        let names = wq_app_display_names()
+        var alive: [String: String] = [:]
+        var extra: [ContainerInfo] = []
+        for (bundleID, path) in stored {
+            var st = stat()
+            guard wq_stat(path, &st), (st.st_mode & 0o170000) == 0o040000 else { continue }
+            alive[bundleID] = path
+            guard !known.contains(bundleID) else { continue }
+            extra.append(ContainerInfo(bundleID: bundleID, path: path,
+                                       name: names[bundleID] ?? wq_display_name(bundleID) ?? bundleID,
+                                       isSystem: bundleID.hasPrefix("com.apple."), category: ""))
+        }
+        if alive.count != stored.count {
+            UserDefaults.standard.set(alive, forKey: Self.rememberedContainersKey)
+        }
+        return extra
+    }
+
+    private static let rememberedContainersKey = "ls.rememberedContainers"
+
     func groupContainers(force: Bool = false) -> [ContainerInfo] {
         if force { invalidateContainers() }
         return raw.groupContainers().map {
@@ -177,6 +221,7 @@ final class Channel {
 
     func container(for bundleID: String) -> ContainerInfo? {
         guard let item = raw.container(forBundleID: bundleID) else { return nil }
+        rememberContainer(bundleID: item.identifier, path: item.path)
         return ContainerInfo(bundleID: item.identifier, path: item.path, name: item.name, isSystem: item.isSystem, category: item.category ?? "")
     }
 
