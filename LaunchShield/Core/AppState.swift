@@ -1077,8 +1077,48 @@ final class AppState: ObservableObject {
                     }
                 }
             }
+            // 通道写前快照库（Documents/Backups 与 AppBackups）专册：
+            // 一次遍历把大小和文件数按顶层 unit（时间戳文件夹）归组，
+            // 连 unit 名和文件夹时间一起报——purge 按名字校验、按文件
+            // 夹时间判龄，这两样正是定位「为什么没清掉」的证据。
+            func reportChannelBackups(_ root: URL, _ label: String) {
+                guard fm.fileExists(atPath: root.path) else { return }
+                var perUnit: [String: (allocated: Int64, files: Int)] = [:]
+                var totalAllocated: Int64 = 0
+                var totalFiles = 0
+                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
+                let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys)
+                while let child = enumerator?.nextObject() as? URL {
+                    let values = try? child.resourceValues(forKeys: Set(keys))
+                    if values?.isSymbolicLink == true {
+                        enumerator?.skipDescendants()
+                    } else if values?.isDirectory != true {
+                        let allocated = Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0)
+                        totalAllocated += allocated
+                        totalFiles += 1
+                        let relative = child.path.dropFirst(root.path.count + 1)
+                        let unit = String(relative.split(separator: "/").first ?? "")
+                        if !unit.isEmpty {
+                            var entry = perUnit[unit] ?? (allocated: 0, files: 0)
+                            entry.allocated += allocated
+                            entry.files += 1
+                            perUnit[unit] = entry
+                        }
+                    }
+                }
+                self.log("存储盘点：\(label) 共 \(fmt(totalAllocated))（\(totalFiles) 个文件，\(perUnit.count) 个 unit）", .info)
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyy-MM-dd HH:mm"
+                for (unit, size) in perUnit.sorted(by: { $0.value.allocated > $1.value.allocated }).prefix(30) {
+                    let mtime = (try? fm.attributesOfItem(atPath: root.appendingPathComponent(unit).path))?[.modificationDate] as? Date
+                    let when = mtime.map { formatter.string(from: $0) } ?? "时间未知"
+                    self.log("存储盘点：\(label)/\(unit) \(fmt(size.allocated))（\(size.files) 个文件，文件夹时间 \(when)）", .info)
+                }
+            }
             if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
                 report("Documents", docs, depth: 0)
+                reportChannelBackups(docs.appendingPathComponent("Backups"), "通道快照库 Backups")
+                reportChannelBackups(docs.appendingPathComponent("AppBackups"), "通道快照库 AppBackups")
             }
             if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
                 report("Application Support", support, depth: 0)
