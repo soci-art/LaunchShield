@@ -2989,11 +2989,16 @@ DispatchQueue.main.async {
             var failed = 0
             for entry in sizes {
                 do {
-                    try FileManager.default.removeItem(at: entry.url)
+                    try LibraryStore.removeTreeClearingFlags(entry.url)
                     freed += entry.size
                     deleted += 1
                 } catch {
                     failed += 1
+                    // 失败原因必须进日志：首轮真机 1,974 个删不掉时日志
+                    // 里只有个数、没原因，只能靠猜（2026-12-09 教训）。
+                    if failed <= 5 {
+                        self.log("清理残留备份文件：删不掉 \(entry.url.lastPathComponent)：\(error.localizedDescription)", .warning)
+                    }
                 }
                 let freedNow = freed
                 let deletedNow = deleted
