@@ -1015,123 +1015,117 @@ final class AppState: ObservableObject {
         }
     }
 
-    private var didLogStorageInventory = false
-
-    /// 存储盘点（2026-12-09 为查「LaunchShield 占 1 GB」加，只读、每次
-    /// 启动只跑一次）：自家容器（Documents／Application Support／
-    /// Caches／临时目录）和共享组容器逐个量大小，最大的几项和超过
-    /// 50 MB 的子目录再往里量一层，结果写进运行日志——导出一次日志
-    /// 就能看出空间到底压在哪。大小按系统口径的已分配字节报，逻辑
-    /// 大小作对照（克隆文件两者会不一样）。
-    func logStorageInventoryOnce() {
-        guard !didLogStorageInventory else { return }
-        didLogStorageInventory = true
-        // 构建 4 起盘点走自己的队列：构建 3 把它挂在共用的串行 work
-        // 队列上，量一个大目录要几分钟，后面的容器刷新全堵在它后面
-        // （真机表现为「扫描不到应用容器」）。逐项量完一项报一项，
-        // 中途被切后台也能先留下量完的部分。
+    /// 存储盘点（日志页「存储盘点」按钮，2026-12-09 Grace 定：手动
+    /// 点、带真进度条、完成有弹窗）：先快数一遍总文件数当进度分母，
+    /// 再逐个容器一次遍历量大小——子项和再下一层都按路径归组，不
+    /// 重复遍历。通道快照库（Documents/Backups 与 AppBackups）的
+    /// unit 带文件夹时间单列。结果逐项写进运行日志，完成弹窗报
+    /// Documents 总数和快照库大小。只读，不动任何文件。构建 3 的
+    /// 启动自动盘点就此撤掉，改由这个按钮触发。
+    func startStorageInventory(completion: @escaping (_ icon: String, _ title: String, _ message: String) -> Void) {
+        guard !isBusy else { return }
+        isBusy = true
+        busyText = "正在盘点存储…"
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
-            func sizes(_ url: URL) -> (logical: Int64, allocated: Int64, files: Int) {
-                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
-                let values = try? url.resourceValues(forKeys: Set(keys))
-                if values?.isSymbolicLink == true { return (0, 0, 0) }
-                if values?.isDirectory != true {
-                    return (Int64(values?.fileSize ?? 0),
-                            Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0), 1)
-                }
-                var logical: Int64 = 0
-                var allocated: Int64 = 0
-                var files = 0
-                let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: keys)
-                while let child = enumerator?.nextObject() as? URL {
-                    let childValues = try? child.resourceValues(forKeys: Set(keys))
-                    if childValues?.isSymbolicLink == true {
-                        enumerator?.skipDescendants()
-                    } else if childValues?.isDirectory != true {
-                        logical += Int64(childValues?.fileSize ?? 0)
-                        allocated += Int64(childValues?.totalFileAllocatedSize ?? childValues?.fileSize ?? 0)
-                        files += 1
-                    }
-                }
-                return (logical, allocated, files)
+            var roots: [(label: String, url: URL)] = []
+            if let u = fm.urls(for: .documentDirectory, in: .userDomainMask).first { roots.append(("Documents", u)) }
+            if let u = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first { roots.append(("Application Support", u)) }
+            if let u = fm.urls(for: .cachesDirectory, in: .userDomainMask).first { roots.append(("Caches", u)) }
+            roots.append(("临时目录", fm.temporaryDirectory))
+            if let gid = self.channel.groupID, let u = fm.containerURL(forSecurityApplicationGroupIdentifier: gid) {
+                roots.append(("共享组容器", u))
             }
-            func fmt(_ value: Int64) -> String { Format.bytes(UInt64(max(0, value))) }
-            func report(_ label: String, _ root: URL, depth: Int) {
-                let total = sizes(root)
-                self.log("存储盘点：\(label) 共 \(fmt(total.allocated))（逻辑 \(fmt(total.logical))，\(total.files) 个文件）", .info)
-                guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
-                var shown = 0
-                for child in children {
-                    let size = sizes(child)
-                    if size.allocated <= 0 { continue }
-                    if shown >= 12 {
-                        self.log("存储盘点：\(label) 还有更多项，没逐个列", .info)
-                        break
-                    }
-                    shown += 1
-                    self.log("存储盘点：\(label)/\(child.lastPathComponent) \(fmt(size.allocated))（\(size.files) 个文件）", .info)
-                    let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-                    if depth < 2, isDir, size.allocated > 20_000_000 {
-                        report("\(label)/\(child.lastPathComponent)", child, depth: depth + 1)
-                    }
+            let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
+            func fmt(_ v: Int64) -> String { Format.bytes(UInt64(max(0, v))) }
+            // 第一遍只数文件个数（不取大小，快得多），当进度分母。
+            var totalFiles = 0
+            for root in roots {
+                let e = fm.enumerator(at: root.url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                while let child = e?.nextObject() as? URL {
+                    let v = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    if v?.isSymbolicLink == true { e?.skipDescendants() }
+                    else if v?.isDirectory != true { totalFiles += 1 }
                 }
             }
-            // 通道写前快照库（Documents/Backups 与 AppBackups）专册：
-            // 一次遍历把大小和文件数按顶层 unit（时间戳文件夹）归组，
-            // 连 unit 名和文件夹时间一起报——purge 按名字校验、按文件
-            // 夹时间判龄，这两样正是定位「为什么没清掉」的证据。
-            func reportChannelBackups(_ root: URL, _ label: String) {
-                guard fm.fileExists(atPath: root.path) else { return }
-                var perUnit: [String: (allocated: Int64, files: Int)] = [:]
+            DispatchQueue.main.async {
+                self.workProgress = WorkProgress(label: "正在盘点存储", done: 0, total: totalFiles,
+                                                 detail: "共 \(totalFiles) 个文件")
+            }
+            var doneFiles = 0
+            var lastReported = 0
+            var docsTotal: Int64 = 0
+            var backupsLine = ""
+            let timeFmt = DateFormatter()
+            timeFmt.dateFormat = "yyyy-MM-dd HH:mm"
+            for root in roots {
                 var totalAllocated: Int64 = 0
-                var totalFiles = 0
-                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
-                let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys)
-                while let child = enumerator?.nextObject() as? URL {
-                    let values = try? child.resourceValues(forKeys: Set(keys))
-                    if values?.isSymbolicLink == true {
-                        enumerator?.skipDescendants()
-                    } else if values?.isDirectory != true {
-                        let allocated = Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0)
-                        totalAllocated += allocated
-                        totalFiles += 1
-                        let relative = child.path.dropFirst(root.path.count + 1)
-                        let unit = String(relative.split(separator: "/").first ?? "")
-                        if !unit.isEmpty {
-                            var entry = perUnit[unit] ?? (allocated: 0, files: 0)
-                            entry.allocated += allocated
-                            entry.files += 1
-                            perUnit[unit] = entry
+                var totalLogical: Int64 = 0
+                var perChild: [String: (allocated: Int64, files: Int)] = [:]
+                var perGrand: [String: [String: (allocated: Int64, files: Int)]] = [:]
+                let e = fm.enumerator(at: root.url, includingPropertiesForKeys: keys)
+                while let child = e?.nextObject() as? URL {
+                    let v = try? child.resourceValues(forKeys: Set(keys))
+                    if v?.isSymbolicLink == true { e?.skipDescendants(); continue }
+                    if v?.isDirectory == true { continue }
+                    let allocated = Int64(v?.totalFileAllocatedSize ?? v?.fileSize ?? 0)
+                    totalAllocated += allocated
+                    totalLogical += Int64(v?.fileSize ?? 0)
+                    doneFiles += 1
+                    let rel = child.path.dropFirst(root.url.path.count + 1)
+                    let parts = rel.split(separator: "/")
+                    if let first = parts.first {
+                        let name = String(first)
+                        var c = perChild[name] ?? (allocated: 0, files: 0)
+                        c.allocated += allocated; c.files += 1
+                        perChild[name] = c
+                        if parts.count > 1 {
+                            let gname = String(parts[1])
+                            var g = perGrand[name] ?? [:]
+                            var ge = g[gname] ?? (allocated: 0, files: 0)
+                            ge.allocated += allocated; ge.files += 1
+                            g[gname] = ge
+                            perGrand[name] = g
+                        }
+                    }
+                    if doneFiles - lastReported >= 1000 {
+                        lastReported = doneFiles
+                        let d = doneFiles
+                        let label = root.label
+                        DispatchQueue.main.async {
+                            self.workProgress = WorkProgress(label: "正在盘点存储", done: d, total: totalFiles,
+                                                             detail: "正在量 \(label)")
                         }
                     }
                 }
-                self.log("存储盘点：\(label) 共 \(fmt(totalAllocated))（\(totalFiles) 个文件，\(perUnit.count) 个 unit）", .info)
-                let formatter = DateFormatter()
-                formatter.dateFormat = "yyyy-MM-dd HH:mm"
-                for (unit, size) in perUnit.sorted(by: { $0.value.allocated > $1.value.allocated }).prefix(30) {
-                    let mtime = (try? fm.attributesOfItem(atPath: root.appendingPathComponent(unit).path))?[.modificationDate] as? Date
-                    let when = mtime.map { formatter.string(from: $0) } ?? "时间未知"
-                    self.log("存储盘点：\(label)/\(unit) \(fmt(size.allocated))（\(size.files) 个文件，文件夹时间 \(when)）", .info)
+                if root.label == "Documents" { docsTotal = totalAllocated }
+                self.log("存储盘点：\(root.label) 共 \(fmt(totalAllocated))（逻辑 \(fmt(totalLogical))）", .info)
+                for (name, size) in perChild.sorted(by: { $0.value.allocated > $1.value.allocated }).prefix(12) where size.allocated > 0 {
+                    self.log("存储盘点：\(root.label)/\(name) \(fmt(size.allocated))（\(size.files) 个文件）", .info)
+                    if root.label == "Documents", name == "Backups", let b = perChild["Backups"] {
+                        backupsLine = "通道快照库 Backups 占 \(fmt(b.allocated))（\(b.files) 个文件）。"
+                    }
+                    if size.allocated > 20_000_000, let grands = perGrand[name] {
+                        for (gname, gsize) in grands.sorted(by: { $0.value.allocated > $1.value.allocated }).prefix(30) where gsize.allocated > 0 {
+                            var line = "存储盘点：\(root.label)/\(name)/\(gname) \(fmt(gsize.allocated))（\(gsize.files) 个文件"
+                            if root.label == "Documents", name == "Backups" || name == "AppBackups" {
+                                let unitPath = root.url.appendingPathComponent(name).appendingPathComponent(gname).path
+                                if let mtime = (try? fm.attributesOfItem(atPath: unitPath))?[.modificationDate] as? Date {
+                                    line += "，文件夹时间 \(timeFmt.string(from: mtime))"
+                                }
+                            }
+                            self.log(line + "）", .info)
+                        }
+                    }
                 }
             }
-            if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-                report("Documents", docs, depth: 0)
-                reportChannelBackups(docs.appendingPathComponent("Backups"), "通道快照库 Backups")
-                reportChannelBackups(docs.appendingPathComponent("AppBackups"), "通道快照库 AppBackups")
-            }
-            if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-                report("Application Support", support, depth: 0)
-            }
-            if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
-                report("Caches", caches, depth: 0)
-            }
-            report("临时目录", fm.temporaryDirectory, depth: 0)
-            if let groupID = self.channel.groupID,
-               let groupRoot = fm.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
-                report("共享组容器", groupRoot, depth: 0)
-            } else {
-                self.log("存储盘点：共享组容器这次没量到（组标识未就绪）", .info)
+            self.log("存储盘点完成", .success)
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.busyText = ""
+                self.workProgress = nil
+                completion("checkmark.circle", "盘点完成",
+                           "Documents 共 \(fmt(docsTotal))。\(backupsLine)明细已写进运行日志，导出就能看。")
             }
         }
     }
@@ -1149,7 +1143,6 @@ final class AppState: ObservableObject {
                 self.channelReady = ok
                 self.channelChecking = false
                 self.log("访问路线：\(route)", .info)
-                self.logStorageInventoryOnce()
                 if ok {
                     self.log("文件通道就绪（\(self.channel.routeName)），\(group)", .success)
                 } else if self.channel.kernelSupported {
