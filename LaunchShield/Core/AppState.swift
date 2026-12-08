@@ -1015,6 +1015,76 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var didLogStorageInventory = false
+
+    /// 存储盘点（2026-12-09 为查「LaunchShield 占 1 GB」加，只读、每次
+    /// 启动只跑一次）：自家容器（Documents／Application Support／
+    /// Caches／临时目录）和共享组容器逐个量大小，最大的几项和超过
+    /// 50 MB 的子目录再往里量一层，结果写进运行日志——导出一次日志
+    /// 就能看出空间到底压在哪。大小按系统口径的已分配字节报，逻辑
+    /// 大小作对照（克隆文件两者会不一样）。
+    func logStorageInventoryOnce() {
+        guard !didLogStorageInventory else { return }
+        didLogStorageInventory = true
+        work.async {
+            let fm = FileManager.default
+            func sizes(_ url: URL) -> (logical: Int64, allocated: Int64) {
+                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                if values?.isSymbolicLink == true { return (0, 0) }
+                if values?.isDirectory != true {
+                    return (Int64(values?.fileSize ?? 0),
+                            Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0))
+                }
+                var logical: Int64 = 0
+                var allocated: Int64 = 0
+                let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: keys)
+                while let child = enumerator?.nextObject() as? URL {
+                    let childValues = try? child.resourceValues(forKeys: Set(keys))
+                    if childValues?.isSymbolicLink == true {
+                        enumerator?.skipDescendants()
+                    } else if childValues?.isDirectory != true {
+                        logical += Int64(childValues?.fileSize ?? 0)
+                        allocated += Int64(childValues?.totalFileAllocatedSize ?? childValues?.fileSize ?? 0)
+                    }
+                }
+                return (logical, allocated)
+            }
+            func fmt(_ value: Int64) -> String { Format.bytes(UInt64(max(0, value))) }
+            func report(_ label: String, _ root: URL, depth: Int) {
+                let total = sizes(root)
+                self.log("存储盘点：\(label) 共 \(fmt(total.allocated))（逻辑 \(fmt(total.logical))）", .info)
+                guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+                let measured = children
+                    .map { (url: $0, size: sizes($0)) }
+                    .sorted { $0.size.allocated > $1.size.allocated }
+                for child in measured.prefix(8) where child.size.allocated > 0 {
+                    self.log("存储盘点：\(label)/\(child.url.lastPathComponent) \(fmt(child.size.allocated))", .info)
+                    let isDir = (try? child.url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                    if depth < 1, isDir, child.size.allocated > 50_000_000 {
+                        report("\(label)/\(child.url.lastPathComponent)", child.url, depth: depth + 1)
+                    }
+                }
+            }
+            if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                report("Documents", docs, depth: 0)
+            }
+            if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+                report("Application Support", support, depth: 0)
+            }
+            if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                report("Caches", caches, depth: 0)
+            }
+            report("临时目录", fm.temporaryDirectory, depth: 0)
+            if let groupID = self.channel.groupID,
+               let groupRoot = fm.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+                report("共享组容器", groupRoot, depth: 0)
+            } else {
+                self.log("存储盘点：共享组容器这次没量到（组标识未就绪）", .info)
+            }
+        }
+    }
+
     /// 通道发现放到后台：界面先出来，就绪后再补上容器、配方复查和启动补扫。
     /// 签名方式由底层读取签名配置自动识别。
     func recheckChannel() {
@@ -1028,6 +1098,7 @@ final class AppState: ObservableObject {
                 self.channelReady = ok
                 self.channelChecking = false
                 self.log("访问路线：\(route)", .info)
+                self.logStorageInventoryOnce()
                 if ok {
                     self.log("文件通道就绪（\(self.channel.routeName)），\(group)", .success)
                 } else if self.channel.kernelSupported {
