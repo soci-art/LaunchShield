@@ -1026,6 +1026,8 @@ final class AppState: ObservableObject {
         guard !isBusy else { return }
         isBusy = true
         busyText = "正在盘点存储…"
+        workProgress = WorkProgress(label: "正在盘点存储", done: 0, total: nil,
+                                    detail: "正在数文件总数…")
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
             var roots: [(label: String, url: URL)] = []
@@ -1040,12 +1042,23 @@ final class AppState: ObservableObject {
             func fmt(_ v: Int64) -> String { Format.bytes(UInt64(max(0, v))) }
             // 第一遍只数文件个数（不取大小，快得多），当进度分母。
             var totalFiles = 0
+            var countedReport = 0
             for root in roots {
                 let e = fm.enumerator(at: root.url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 while let child = e?.nextObject() as? URL {
                     let v = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                     if v?.isSymbolicLink == true { e?.skipDescendants() }
-                    else if v?.isDirectory != true { totalFiles += 1 }
+                    else if v?.isDirectory != true {
+                        totalFiles += 1
+                        if totalFiles - countedReport >= 2000 {
+                            countedReport = totalFiles
+                            let c = totalFiles
+                            DispatchQueue.main.async {
+                                self.workProgress = WorkProgress(label: "正在盘点存储", done: c, total: nil,
+                                                                 detail: "正在数文件总数…")
+                            }
+                        }
+                    }
                 }
             }
             DispatchQueue.main.async {
@@ -1130,11 +1143,17 @@ final class AppState: ObservableObject {
             }
             self.log("存储盘点完成", .success)
             DispatchQueue.main.async {
-                self.isBusy = false
-                self.busyText = ""
-                self.workProgress = nil
-                completion("checkmark.circle", "盘点完成",
-                           "Documents 共 \(fmt(docsTotal))。\(backupsLine)明细已写进运行日志，导出就能看。")
+                // 先把条打满停一拍再撤：不然最后一格永远看不见，
+                // 条像是没走完就消失了（Grace 2026-12-09 要求显示完整）。
+                self.workProgress = WorkProgress(label: "正在盘点存储", done: totalFiles, total: totalFiles,
+                                                 detail: "盘点完成")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                    self.isBusy = false
+                    self.busyText = ""
+                    self.workProgress = nil
+                    completion("checkmark.circle", "盘点完成",
+                               "Documents 共 \(fmt(docsTotal))。\(backupsLine)明细已写进运行日志，导出就能看。")
+                }
             }
         }
     }
