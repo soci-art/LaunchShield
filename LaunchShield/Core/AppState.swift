@@ -3391,6 +3391,71 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 清理残留备份文件（Grace 2026-12-09 定）：备份页仅在备份为空时
+    /// 显示。删的是备份文件夹顶层不挂任何现存记录的目录（老版本按份
+    /// 存的目录、备份/还原中途被杀留下的暂存目录）；纯本机文件操作，
+    /// 不走通道。进度按已腾出的字节走（真进度），结束把删掉的个数和
+    /// 腾出的大小报给界面弹窗。
+    func cleanOrphanedBackups(completion: @escaping (_ icon: String, _ title: String, _ message: String) -> Void) {
+        guard !isBusy else { return }
+        guard let orphans = store.orphanedBackupDirectories() else {
+            completion("exclamationmark.triangle", "清理残留备份文件", "备份索引读取失败，这次先不清理。")
+            return
+        }
+        guard !orphans.isEmpty else {
+            completion("info.circle", "清理残留备份文件", "没有发现残留备份文件。")
+            return
+        }
+        isBusy = true
+        busyText = "正在清理残留备份文件…"
+        work.async {
+            // 先逐个量大小：总数和总字节都知道了，进度条才是真的。
+            var sizes: [(url: URL, size: Int64)] = []
+            var total: Int64 = 0
+            for url in orphans {
+                let size = LibraryStore.directorySize(url)
+                sizes.append((url, size))
+                total += size
+            }
+            DispatchQueue.main.async {
+                self.workProgress = WorkProgress(label: "正在清理残留备份文件", done: 0,
+                                                 total: Int(total), detail: "已删 0 / \(sizes.count) 个文件夹",
+                                                 isBytes: true)
+            }
+            var freed: Int64 = 0
+            var deleted = 0
+            var failed = 0
+            for entry in sizes {
+                do {
+                    try FileManager.default.removeItem(at: entry.url)
+                    freed += entry.size
+                    deleted += 1
+                } catch {
+                    failed += 1
+                }
+                let freedNow = freed
+                let deletedNow = deleted
+                DispatchQueue.main.async {
+                    self.workProgress = WorkProgress(label: "正在清理残留备份文件", done: Int(freedNow),
+                                                     total: Int(total), detail: "已删 \(deletedNow) / \(sizes.count) 个文件夹",
+                                                     isBytes: true)
+                }
+            }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.busyText = ""
+                self.workProgress = nil
+                if deleted > 0 {
+                    self.log("清理残留备份文件：删掉 \(deleted) 个文件夹，腾出 \(freed) 字节\(failed > 0 ? "；另有 \(failed) 个没删掉" : "")", .success)
+                    completion("checkmark.circle", "清理完成", "删掉 \(deleted) 个残留文件夹，腾出约 \(Format.bytes(UInt64(freed)))。")
+                } else {
+                    self.log("清理残留备份文件：\(failed) 个文件夹都没删掉", .warning)
+                    completion("exclamationmark.triangle", "清理残留备份文件", "残留文件夹没能删掉，请稍后再试。")
+                }
+            }
+        }
+    }
+
     func takeSnapshot(before: Bool) {
         guard requireChannel() else { return }
         let scope = findAdScope
