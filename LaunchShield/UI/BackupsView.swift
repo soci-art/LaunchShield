@@ -10,12 +10,29 @@ struct BackupsView: View {
     @State private var showDeleteAll = false
     @State private var appToDelete: String?
     @State private var appToRestore: String?
+    @State private var cleanupResult: CleanupResult?
+
+    /// 「清理残留备份文件」的结果弹窗（Grace 2026-12-09 定稿渲染）。
+    private struct CleanupResult: Identifiable {
+        let id = UUID()
+        let icon: String
+        let title: String
+        let message: String
+    }
 
     var body: some View {
         SheetPage("备份记录") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if state.backups.isEmpty {
+                        // 清理残留备份文件（Grace 2026-12-09 定）：只在备份
+                        // 为空时显示、置顶——记录都没了却还占着空间时，
+                        // 靠它把不挂记录的残留文件夹清掉。
+                        framedButton("清理残留备份文件", tint: Color.accentCyan) {
+                            state.cleanOrphanedBackups { icon, title, message in
+                                cleanupResult = CleanupResult(icon: icon, title: title, message: message)
+                            }
+                        }
                         Text("还没有备份。去除操作会先备份每个文件，备份记录出现在这里。")
                             .font(.system(size: 12))
                             .foregroundStyle(Color.secondaryText)
@@ -97,6 +114,14 @@ struct BackupsView: View {
                               appToDelete = nil
                           }],
                           onCancel: { appToDelete = nil })
+            } else if let result = cleanupResult {
+                AppDialog(icon: result.icon,
+                          title: result.title,
+                          message: result.message,
+                          actions: [AppDialogAction(title: "好") {
+                              cleanupResult = nil
+                          }],
+                          cancelTitle: nil)
             }
         }
     }

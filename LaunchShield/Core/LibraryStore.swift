@@ -252,6 +252,46 @@ final class LibraryStore {
         }
     }
 
+    /// 备份文件夹顶层里不挂任何现存记录的目录：老版本按份存的目录、
+    /// 备份/还原中途被杀留下的 .staging／.restore 暂存目录。它们没有
+    /// 记录、备份页看不见，也没有任何清理路径会碰（删备份只删当次
+    /// 记录的目录、collectGarbageBlobs 只扫 blobs），只能靠备份页的
+    /// 「清理残留备份文件」按钮清。索引没读出来时返回 nil：记录可能
+    /// 不完整，宁可不清也不能把活备份当残留删了。
+    func orphanedBackupDirectories() -> [URL]? {
+        guard loadFailure == nil else { return nil }
+        lock.lock()
+        let liveIDs = Set(file.backups.map { $0.id.uuidString })
+        lock.unlock()
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: backupRoot, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
+        return children.filter { url in
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return false }
+            let name = url.lastPathComponent
+            if name == "blobs" { return false }
+            return !liveIDs.contains(name)
+        }
+    }
+
+    /// 目录递归大小（字节）；符号链接不跟随、不计。
+    static func directorySize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey])
+        if values?.isSymbolicLink == true { return 0 }
+        if values?.isDirectory != true { return Int64(values?.fileSize ?? 0) }
+        var total: Int64 = 0
+        let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey, .isSymbolicLinkKey])
+        while let child = enumerator?.nextObject() as? URL {
+            let childValues = try? child.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey])
+            if childValues?.isSymbolicLink == true {
+                enumerator?.skipDescendants()
+            } else if childValues?.isDirectory != true {
+                total += Int64(childValues?.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
     func backupFileURL(for record: BackupRecord) -> URL {
         backupRoot
             .appendingPathComponent(record.id.uuidString, isDirectory: true)
