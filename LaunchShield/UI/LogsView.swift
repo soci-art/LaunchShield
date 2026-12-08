@@ -13,6 +13,15 @@ struct LogsView: View {
     @State private var showClear = false
     @State private var showExportOptions = false
     @State private var showStoreUpload = false
+    @State private var inventoryResult: InventoryResult?
+
+    /// 「存储盘点」的结果弹窗（点完出真进度条，完成弹窗报总数）。
+    private struct InventoryResult: Identifiable {
+        let id = UUID()
+        let icon: String
+        let title: String
+        let message: String
+    }
 
     var body: some View {
         SheetPage("运行日志") {
@@ -31,6 +40,11 @@ struct LogsView: View {
                 }
                 actionButton("上传诊断文件", symbol: "doc.badge.gearshape") {
                     showStoreUpload = true
+                }
+                actionButton("存储盘点", symbol: "externaldrive") {
+                    state.startStorageInventory { icon, title, message in
+                        inventoryResult = InventoryResult(icon: icon, title: title, message: message)
+                    }
                 }
                 LogTable(logs: state.logs)
             }
@@ -74,6 +88,14 @@ struct LogsView: View {
                               state.uploadDiagnosticStore()
                           }],
                           onCancel: { showStoreUpload = false })
+            } else if let result = inventoryResult {
+                AppDialog(icon: result.icon,
+                          title: result.title,
+                          message: result.message,
+                          actions: [AppDialogAction(title: "好") {
+                              inventoryResult = nil
+                          }],
+                          cancelTitle: nil)
             }
         }
     }
