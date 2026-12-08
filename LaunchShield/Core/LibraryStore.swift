@@ -284,6 +284,27 @@ final class LibraryStore {
         }
     }
 
+    /// 先递归清掉目录树上所有 BSD 标志位、再整棵删除。老备份里有克隆
+    /// 冻结素材时继承来的 UF_IMMUTABLE：带着它 unlink/rmdir 一律被拒——
+    /// 2026-12-09 Grace 真机实测 1,974 个残留文件夹普通删法一个都删不
+    /// 掉（与 WQAccess 注释里「还原前快照 1,974 次失败」同一批）。这些
+    /// 是自家容器里的自家文件，清标志允许（克隆路径本来就对自己的
+    /// 副本清标志）。
+    static func removeTreeClearingFlags(_ url: URL) throws {
+        let fm = FileManager.default
+        var items: [URL] = []
+        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: nil) {
+            while let child = enumerator.nextObject() as? URL {
+                items.append(child)
+            }
+        }
+        for item in items.reversed() {
+            _ = lchflags(item.path, 0)
+        }
+        _ = lchflags(url.path, 0)
+        try fm.removeItem(at: url)
+    }
+
     /// 目录递归大小（字节）；符号链接不跟随、不计。
     static func directorySize(_ url: URL) -> Int64 {
         let fm = FileManager.default
