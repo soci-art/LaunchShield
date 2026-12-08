@@ -880,8 +880,17 @@ final class AppState: ObservableObject {
                     totalAllocated += allocated
                     totalLogical += Int64(v?.fileSize ?? 0)
                     doneFiles += 1
-                    let rel = child.path.dropFirst(root.url.path.count + 1)
-                    let parts = rel.split(separator: "/")
+                    // 相对路径按路径组件锚定根目录的末组件算：字符串
+                    // 前缀裁剪在真机上会错位（容器 URL 与枚举出的子
+                    // 路径写法不完全一致，构建 6 首跑把子项名裁成了
+                    // 「cuments」这类残名，unit 名单也跟着错位）。
+                    let comps = child.pathComponents
+                    let parts: [String]
+                    if let idx = comps.firstIndex(of: root.url.lastPathComponent), idx + 1 < comps.count {
+                        parts = Array(comps[(idx + 1)...])
+                    } else {
+                        parts = []
+                    }
                     if let first = parts.first {
                         let name = String(first)
                         var c = perChild[name] ?? (allocated: 0, files: 0)
