@@ -834,18 +834,23 @@ final class AppState: ObservableObject {
     func logStorageInventoryOnce() {
         guard !didLogStorageInventory else { return }
         didLogStorageInventory = true
-        work.async {
+        // 构建 4 起盘点走自己的队列：构建 3 把它挂在共用的串行 work
+        // 队列上，量一个大目录要几分钟，后面的容器刷新全堵在它后面
+        // （真机表现为「扫描不到应用容器」）。逐项量完一项报一项，
+        // 中途被切后台也能先留下量完的部分。
+        DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
-            func sizes(_ url: URL) -> (logical: Int64, allocated: Int64) {
+            func sizes(_ url: URL) -> (logical: Int64, allocated: Int64, files: Int) {
                 let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
                 let values = try? url.resourceValues(forKeys: Set(keys))
-                if values?.isSymbolicLink == true { return (0, 0) }
+                if values?.isSymbolicLink == true { return (0, 0, 0) }
                 if values?.isDirectory != true {
                     return (Int64(values?.fileSize ?? 0),
-                            Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0))
+                            Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0), 1)
                 }
                 var logical: Int64 = 0
                 var allocated: Int64 = 0
+                var files = 0
                 let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: keys)
                 while let child = enumerator?.nextObject() as? URL {
                     let childValues = try? child.resourceValues(forKeys: Set(keys))
@@ -854,23 +859,29 @@ final class AppState: ObservableObject {
                     } else if childValues?.isDirectory != true {
                         logical += Int64(childValues?.fileSize ?? 0)
                         allocated += Int64(childValues?.totalFileAllocatedSize ?? childValues?.fileSize ?? 0)
+                        files += 1
                     }
                 }
-                return (logical, allocated)
+                return (logical, allocated, files)
             }
             func fmt(_ value: Int64) -> String { Format.bytes(UInt64(max(0, value))) }
             func report(_ label: String, _ root: URL, depth: Int) {
                 let total = sizes(root)
-                self.log("存储盘点：\(label) 共 \(fmt(total.allocated))（逻辑 \(fmt(total.logical))）", .info)
+                self.log("存储盘点：\(label) 共 \(fmt(total.allocated))（逻辑 \(fmt(total.logical))，\(total.files) 个文件）", .info)
                 guard let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
-                let measured = children
-                    .map { (url: $0, size: sizes($0)) }
-                    .sorted { $0.size.allocated > $1.size.allocated }
-                for child in measured.prefix(8) where child.size.allocated > 0 {
-                    self.log("存储盘点：\(label)/\(child.url.lastPathComponent) \(fmt(child.size.allocated))", .info)
-                    let isDir = (try? child.url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-                    if depth < 1, isDir, child.size.allocated > 50_000_000 {
-                        report("\(label)/\(child.url.lastPathComponent)", child.url, depth: depth + 1)
+                var shown = 0
+                for child in children {
+                    let size = sizes(child)
+                    if size.allocated <= 0 { continue }
+                    if shown >= 12 {
+                        self.log("存储盘点：\(label) 还有更多项，没逐个列", .info)
+                        break
+                    }
+                    shown += 1
+                    self.log("存储盘点：\(label)/\(child.lastPathComponent) \(fmt(size.allocated))（\(size.files) 个文件）", .info)
+                    let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                    if depth < 2, isDir, size.allocated > 20_000_000 {
+                        report("\(label)/\(child.lastPathComponent)", child, depth: depth + 1)
                     }
                 }
             }
