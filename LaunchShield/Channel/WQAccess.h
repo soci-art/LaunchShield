@@ -368,9 +368,4 @@ BOOL wq_truncate_if_unchanged_without_backup(NSString *path,
                                              NSDictionary<NSString *, NSNumber *> *_Nullable expected,
                                              NSString **_Nullable errorText);
 
-/// Deletes write-ahead snapshot units under Documents/Backups older than
-/// `maxAgeDays`. Successful writes now delete their own unit; this clears what
-/// older builds left behind. Safe to call anytime; runs synchronously.
-void wq_purge_stale_backups(double maxAgeDays);
-
 NS_ASSUME_NONNULL_END

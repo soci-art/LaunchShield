@@ -906,28 +906,6 @@ static BOOL wq_backup_fd(NSString *path, int fd, NSString *unitStamp, NSString *
     return ok;
 }
 
-// Removes snapshot units left behind by builds that never cleaned up after a
-// successful write (and any unit whose write was interrupted). Runs at launch,
-// off the main thread; age is measured on the stamp folder itself.
-void wq_purge_stale_backups(double maxAgeDays)
-{
-    NSString *root = wq_backup_root();
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:root error:nil];
-    if (!entries.count) return;
-    NSTimeInterval cutoff = NSDate.date.timeIntervalSince1970 - maxAgeDays * 24 * 60 * 60;
-    NSUInteger removed = 0;
-    for (NSString *name in entries) {
-        if (!WQBackupStampValid(name)) continue;
-        NSString *unit = [root stringByAppendingPathComponent:name];
-        struct stat st;
-        if (lstat(unit.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        if ((NSTimeInterval)st.st_mtimespec.tv_sec > cutoff) continue;
-        if ([fm removeItemAtPath:unit error:nil]) removed++;
-    }
-    if (removed) wq_log(@"backup: dropped %lu stale snapshot unit(s) older than %.0f day(s)", (unsigned long)removed, maxAgeDays);
-}
-
 NSString *wq_backup_original_path(NSString *backupPath)
 {
     // Validate raw components before normalization, so traversal is never hidden.
