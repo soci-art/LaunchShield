@@ -230,6 +230,18 @@ BOOL wq_backup_unit_deletable(NSString *path);
 // is allowed inside a backup store and removes the whole subtree. No safety
 // copy is made.
 BOOL wq_delete_backup(NSString *path, NSString *_Nullable *_Nullable errorText);
+
+// Removes backup units older than maxAgeDays from the channel's write-ahead
+// snapshot roots (Documents/Backups, and Documents/AppBackups when it holds
+// stamp-named units). The age comes from the stamp in the unit name, not from
+// the folder's modification time: a unit that gains another snapshot keeps its
+// first time and would never expire that way. Before a unit goes, the BSD flags
+// of every file in it are cleared (deepest first), because a snapshot cloned
+// from a frozen file keeps UF_IMMUTABLE and unlink then answers EPERM - that is
+// how units survived every cleanup.
+// Returns a dictionary: units, removed, failed, bytes (NSNumber), and failures
+// (NSArray of up to five "name: reason" strings). Always logs one summary line.
+NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays);
 BOOL wq_rename(NSString *path, NSString *newName, NSString *_Nullable *_Nullable errorText);
 BOOL wq_rename_expecting(NSString *path, NSString *newName, NSDictionary<NSString *, NSNumber *> *_Nullable identity,
                          NSString *_Nullable *_Nullable errorText);

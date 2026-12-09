@@ -1135,6 +1135,11 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
     return wq_is_immutable(path);
 }
 
+- (NSDictionary<NSString *, id> *)purgeStaleBackups:(NSInteger)days
+{
+    return wq_purge_stale_backups(days);
+}
+
 - (WQOp *)md5OfFile:(NSString *)path
 {
     NSString *error = nil;

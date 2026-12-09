@@ -386,6 +386,33 @@ final class Channel {
         guard op.ok else { throw ChannelFailure(op.error ?? "备份失败") }
     }
 
+    /// 通道写前快照库（Documents/Backups）一次清理的结果。
+    struct BackupSweep {
+        var units = 0
+        var removed = 0
+        var failed = 0
+        var bytes: UInt64 = 0
+        /// 前几个删不掉的 unit：名字＋原因。
+        var failures: [String] = []
+    }
+
+    /// 清掉通道写前快照库里超过 days 天的 unit。按 unit 名字里的时间判龄，
+    /// 不看文件夹时间（再次写入同一 unit 会刷新文件夹时间）；删除前先清
+    /// 冻结标志。底层每次都会写一条汇总日志（检查/删掉/失败/腾出）。
+    func purgeStaleChannelBackups(olderThanDays days: Int = 2) -> BackupSweep {
+        let counts = raw.purgeStaleBackups(days)
+        func number(_ key: String) -> UInt64 {
+            (counts[key] as? NSNumber)?.uint64Value ?? 0
+        }
+        var sweep = BackupSweep()
+        sweep.units = Int(number("units"))
+        sweep.removed = Int(number("removed"))
+        sweep.failed = Int(number("failed"))
+        sweep.bytes = number("bytes")
+        sweep.failures = counts["failures"] as? [String] ?? []
+        return sweep
+    }
+
     func delete(_ path: String) throws {
         let op = raw.deletePath(path)
         guard op.ok else { throw ChannelFailure(op.error ?? "删不掉") }
