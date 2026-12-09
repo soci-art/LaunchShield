@@ -2951,8 +2951,9 @@ DispatchQueue.main.async {
 
     /// 清理残留备份（Grace 2026-12-09 定）：入口集中在备份记录页，一次清两处。
     /// 1) 通道写前快照库 Documents/Backups：按 unit 名字里的时间判龄，超过
-    ///    2 天的整套删掉（快照带冻结标志时先清标志再删）。这个库以前只进
-    ///    不出，真机积压到 5.52 GB（2026-12-09 工单）。
+    ///    2 天的整套删掉（删除走「删除备份」同一条 fd 路径，冻结标志在
+    ///    EPERM 时逐个清）。这个库以前只进不出，真机积压到 5.52 GB
+    ///    （2026-12-09 工单）；清理时内存接近单进程上限会主动停下。
     /// 2) 本机备份文件夹顶层不挂任何现存记录的目录（老版本按份存的目录、
     ///    备份/还原中途被杀留下的暂存目录）。
     /// 纯本机文件操作，不走通道。进度按已腾出的字节走（真进度），结束把
@@ -2963,9 +2964,46 @@ DispatchQueue.main.async {
         let orphans = store.orphanedBackupDirectories()
         isBusy = true
         busyText = "正在清理残留备份…"
+        // 进度一开始就要有：通道快照库那段以前没有任何回报，五 GB 的
+        // 体量下看起来就是没进度、像卡死（2026-12-09 真机反馈）。
+        workProgress = WorkProgress(label: "正在清理残留备份", done: 0, total: nil,
+                                    detail: "正在统计残留备份…", isBytes: true)
         work.async {
-            // 通道快照库：底层一条汇总日志（检查/删掉/失败/腾出）。
-            let sweep = self.channel.purgeStaleChannelBackups(olderThanDays: 2)
+            // 本机残留目录先逐个量大小（流式，不在内存里攒路径）。
+            var sizes: [(url: URL, size: Int64)] = []
+            var localTotal: Int64 = 0
+            for url in orphans ?? [] {
+                let size = LibraryStore.directorySize(url)
+                sizes.append((url, size))
+                localTotal += size
+            }
+
+            var stopped = false
+            var freed: Int64 = 0
+            var deleted = 0
+            var failed = 0
+            var channelFreed: UInt64 = 0
+            var channelTotal: UInt64 = 0
+
+            // 通道快照库：底层流式走树、边删边报真实字节；内存接近单进程
+            // 上限时自己停下（2026-12-09 真机就是这段没有闸门，4 GB 被
+            // jetsam 杀了）。
+            let sweep = self.channel.purgeStaleChannelBackups(olderThanDays: 2) { done, total, removed in
+                channelFreed = done
+                channelTotal = total
+                let totalAll = Int(total) + Int(max(0, localTotal))
+                let doneNow = Int(done)
+                DispatchQueue.main.async {
+                    self.workProgress = WorkProgress(label: "正在清理残留备份",
+                                                     done: doneNow,
+                                                     total: totalAll > 0 ? totalAll : nil,
+                                                     detail: "已删 \(removed) 个快照单元",
+                                                     isBytes: true)
+                }
+            }
+            channelFreed = max(channelFreed, sweep.bytes)
+            channelTotal = max(channelTotal, sweep.totalBytes)
+
             var parts: [String] = []
             if sweep.removed > 0 {
                 parts.append("通道快照库删掉 \(sweep.removed) 个 unit，腾出约 \(Format.bytes(sweep.bytes))")
@@ -2976,45 +3014,45 @@ DispatchQueue.main.async {
             if !sweep.failures.isEmpty {
                 self.log("通道快照库清理失败：\(sweep.failures.prefix(3).joined(separator: "；"))", .warning)
             }
+            if sweep.stopped {
+                stopped = true
+                self.log("通道快照库清理：内存接近上限，已停下（已删 \(sweep.removed) 个）", .warning)
+            }
 
             // 本机备份文件夹的残留目录。
-            // 先逐个量大小：总数和总字节都知道了，进度条才是真的。
-            var sizes: [(url: URL, size: Int64)] = []
-            var total: Int64 = 0
-            for url in orphans ?? [] {
-                let size = LibraryStore.directorySize(url)
-                sizes.append((url, size))
-                total += size
-            }
-            if !sizes.isEmpty {
-                DispatchQueue.main.async {
-                    self.workProgress = WorkProgress(label: "正在清理残留备份", done: 0,
-                                                     total: Int(total), detail: "已删 0 / \(sizes.count) 个文件夹",
-                                                     isBytes: true)
-                }
-            }
-            var freed: Int64 = 0
-            var deleted = 0
-            var failed = 0
-            for entry in sizes {
-                do {
-                    try LibraryStore.removeTreeClearingFlags(entry.url)
-                    freed += entry.size
-                    deleted += 1
-                } catch {
-                    failed += 1
-                    // 失败原因必须进日志：首轮真机 1,974 个删不掉时日志
-                    // 里只有个数、没原因，只能靠猜（2026-12-09 教训）。
-                    if failed <= 5 {
-                        self.log("清理残留备份：删不掉 \(entry.url.lastPathComponent)：\(error.localizedDescription)", .warning)
+            if !stopped {
+                for (index, entry) in sizes.enumerated() {
+                    if self.footprintMB() >= self.memoryGuardMB {
+                        stopped = true
+                        self.log("清理残留备份：内存接近上限，已停下（已删 \(deleted) / \(sizes.count) 个文件夹）", .warning)
+                        break
                     }
-                }
-                let freedNow = freed
-                let deletedNow = deleted
-                DispatchQueue.main.async {
-                    self.workProgress = WorkProgress(label: "正在清理残留备份", done: Int(freedNow),
-                                                     total: Int(total), detail: "已删 \(deletedNow) / \(sizes.count) 个文件夹",
-                                                     isBytes: true)
+                    do {
+                        try autoreleasepool { try LibraryStore.removeTreeClearingFlags(entry.url) }
+                        freed += entry.size
+                        deleted += 1
+                    } catch {
+                        failed += 1
+                        // 失败原因必须进日志：首轮真机 1,974 个删不掉时日志
+                        // 里只有个数、没原因，只能靠猜（2026-12-09 教训）。
+                        if failed <= 5 {
+                            self.log("清理残留备份：删不掉 \(entry.url.lastPathComponent)：\(error.localizedDescription)", .warning)
+                        }
+                    }
+                    // malloc 释放的页不会自己还给系统；每 20 个交还一次。
+                    if index > 0, index % 20 == 0 {
+                        _ = malloc_zone_pressure_relief(nil, 0)
+                    }
+                    let doneNow = Int(channelFreed) + Int(freed)
+                    let totalNow = Int(channelTotal) + Int(max(0, localTotal))
+                    let removedNow = deleted
+                    let foldersNow = sizes.count
+                    DispatchQueue.main.async {
+                        self.workProgress = WorkProgress(label: "正在清理残留备份", done: doneNow,
+                                                         total: totalNow > 0 ? totalNow : nil,
+                                                         detail: "已删 \(removedNow) / \(foldersNow) 个文件夹",
+                                                         isBytes: true)
+                    }
                 }
             }
             DispatchQueue.main.async {
@@ -3030,14 +3068,17 @@ DispatchQueue.main.async {
                 if orphans == nil {
                     parts.append("备份索引读取失败，本机备份这次没清")
                 }
+                if stopped {
+                    parts.append("内存接近上限，已停下；剩下的再点一次「清理残留备份文件」就能接着清")
+                }
                 if parts.isEmpty {
                     completion("info.circle", "清理残留备份", "没有发现可以清理的残留备份。")
                 } else {
                     let failedTotal = failed + sweep.failed + (orphans == nil ? 1 : 0)
                     let message = parts.joined(separator: "。") + "。"
-                    self.log("清理残留备份：\(message)", failedTotal > 0 ? .warning : .success)
-                    completion(failedTotal > 0 ? "exclamationmark.triangle" : "checkmark.circle",
-                               failedTotal > 0 ? "清理残留备份" : "清理完成", message)
+                    self.log("清理残留备份：\(message)", failedTotal > 0 || stopped ? .warning : .success)
+                    completion(failedTotal > 0 || stopped ? "exclamationmark.triangle" : "checkmark.circle",
+                               failedTotal > 0 || stopped ? "清理残留备份" : "清理完成", message)
                 }
             }
         }
