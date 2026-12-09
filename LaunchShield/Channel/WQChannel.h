@@ -139,6 +139,11 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 - (WQOp *)setMode:(unsigned int)mode forPath:(NSString *)path;
 - (BOOL)isImmutable:(NSString *)path;
 
+/// 清掉通道写前快照库（Documents/Backups）里超过 days 天的 unit。
+/// 按 unit 名字里的时间判龄；带冻结标志的文件先清标志再删。
+/// 返回 counts 字典：units / removed / failed / bytes / failures（见 WQAccess.h）。
+- (NSDictionary<NSString *, id> *)purgeStaleBackups:(NSInteger)days;
+
 /// Streaming MD5 (hex, lower case) of a container file.
 - (WQOp *)md5OfFile:(NSString *)path;
 
