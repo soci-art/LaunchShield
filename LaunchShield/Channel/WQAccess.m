@@ -1964,12 +1964,12 @@ NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays)
             NSDate *written = wq_backup_stamp_date(name);
             if (!written) continue;   // not a unit name: this sweep does not own it
             units++;
-            if (now.timeIntervalSinceDate(written) <= maxAge) continue;
+            if ([now timeIntervalSinceDate:written] <= maxAge) continue;
 
             // A snapshotted frozen file keeps UF_IMMUTABLE; clear every flag in
             // the tree, deepest first, so unlink/rmdir are allowed. These are
             // this app's own files inside its own container.
-            for (NSString *relative in fm.subpathsAtPath(unit).reverseObjectEnumerator) {
+            for (NSString *relative in [fm subpathsAtPath:unit].reverseObjectEnumerator) {
                 lchflags([unit stringByAppendingPathComponent:relative].fileSystemRepresentation, 0);
             }
             lchflags(unit.fileSystemRepresentation, 0);
