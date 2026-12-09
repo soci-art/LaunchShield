@@ -29,6 +29,10 @@
 #import <sys/mount.h>
 #import <sys/xattr.h>
 #import <unistd.h>
+#include <malloc/malloc.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 #import <stdio.h>
 #import <stdlib.h>
 #import <stdarg.h>
@@ -1878,8 +1882,12 @@ static BOOL wq_purge_fd(int fd, NSString *path, unsigned long long *freed, WQSca
 static BOOL wq_entry_is(int dir, const char *name, const struct stat *st);
 static BOOL wq_selection_changed(NSString **errorText);
 
-BOOL wq_delete_backup(NSString *path, NSString **errorText)
+// Removes one backup unit and, when `freed` is not NULL, reports the bytes the
+// purge actually unlinked. The stale sweep uses that number for its progress,
+// so a unit that fails halfway still reports what it freed.
+static BOOL wq_delete_backup_counting(NSString *path, unsigned long long *freed, NSString **errorText)
 {
+    if (freed) *freed = 0;
     if (!wq_backup_unit_deletable(path)) {
         if (errorText) *errorText = WQLocalized(@"Only a complete backup unit can be deleted here.");
         return NO;
@@ -1899,12 +1907,13 @@ BOOL wq_delete_backup(NSString *path, NSString **errorText)
     if (S_ISDIR(st.st_mode)) {
         // Purge the unit through a descriptor pinned to the examined folder;
         // a unit replaced meanwhile is left alone.
-        unsigned long long ignored = 0;
+        unsigned long long removedBytes = 0;
         int unit = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         struct stat unitSt;
         BOOL same = unit >= 0 && fstat(unit, &unitSt) == 0 && WQSameObject(&unitSt, &st);
         WQ_TREE_HOOK(@"deleteBackupPurge", canonical);
-        BOOL purged = same && wq_purge_root_matches(canonical, unit) && wq_purge_fd(unit, canonical, &ignored, nil);
+        BOOL purged = same && wq_purge_root_matches(canonical, unit) && wq_purge_fd(unit, canonical, &removedBytes, nil);
+        if (freed) *freed = removedBytes;
         if (unit >= 0) close(unit);
         if (!same) { close(parent); return wq_selection_changed(errorText); }
         if (!purged) {
@@ -1923,6 +1932,11 @@ BOOL wq_delete_backup(NSString *path, NSString **errorText)
     wq_log(@"delete backup: %@ -> %@", path, rc == 0 ? @"OK" : wq_errno(err));
     if (rc != 0 && errorText) *errorText = wq_errno(err);
     return rc == 0;
+}
+
+BOOL wq_delete_backup(NSString *path, NSString **errorText)
+{
+    return wq_delete_backup_counting(path, NULL, errorText);
 }
 
 // When a unit was written: the name carries the local wall-clock time of the
@@ -1945,15 +1959,71 @@ static NSDate *wq_backup_stamp_date(NSString *stamp)
     }
 }
 
-NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays)
+// Size of the regular files under an open folder, one directory entry at a
+// time. The sweep must not hold a path list for a store with tens of thousands
+// of files: 2026-12-09 the old subpathsAtPath: + one lchflags per path pass
+// pushed the app over the per-process jetsam limit (5.52 GB backlog, ~4 GB
+// footprint) before the first unit was gone.
+static unsigned long long wq_tree_bytes_fd(int fd, int depth)
+{
+    if (depth > 128) return 0;
+    int listing = dup(fd);
+    if (listing < 0) return 0;
+    DIR *dir = fdopendir(listing);
+    if (!dir) { close(listing); return 0; }
+    unsigned long long bytes = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        struct stat st;
+        if (fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            int child = openat(fd, entry->d_name,
+                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (child >= 0) {
+                bytes += wq_tree_bytes_fd(child, depth + 1);
+                close(child);
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            bytes += (unsigned long long)st.st_size;
+        }
+    }
+    closedir(dir);
+    return bytes;
+}
+
+static unsigned long long wq_unit_bytes(NSString *unit)
+{
+    int fd = open(unit.fileSystemRepresentation,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    unsigned long long bytes = wq_tree_bytes_fd(fd, 0);
+    close(fd);
+    return bytes;
+}
+
+// About 256 MB of remaining jetsam budget is not enough headroom for the rest
+// of the sweep plus the UI. Stop cleanly and let the user tap again instead of
+// riding into per-process-limit.
+static BOOL wq_memory_near_limit(void)
+{
+#if TARGET_OS_IPHONE
+    unsigned long long available = os_proc_available_memory();
+    return available > 0 && available < (256ULL * 1024 * 1024);
+#else
+    return NO;
+#endif
+}
+
+NSDictionary<NSString *, id> *wq_purge_stale_backups_reporting(NSInteger maxAgeDays,
+    void (^_Nullable report)(unsigned long long freed, unsigned long long total, NSUInteger removed))
 {
     NSInteger days = MAX(0, maxAgeDays);
     NSTimeInterval maxAge = (NSTimeInterval)days * 24 * 60 * 60;
     NSDate *now = NSDate.date;
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSMutableArray<NSString *> *failures = [NSMutableArray array];
-    NSUInteger units = 0, removed = 0, failed = 0;
-    unsigned long long bytes = 0;
+    NSMutableArray<NSString *> *stale = [NSMutableArray array];
+    NSUInteger units = 0;
 
     for (NSString *root in @[wq_backup_root(), wq_app_backup_root()]) {
         NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:root error:NULL];
@@ -1965,35 +2035,79 @@ NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays)
             if (!written) continue;   // not a unit name: this sweep does not own it
             units++;
             if ([now timeIntervalSinceDate:written] <= maxAge) continue;
-
-            // A snapshotted frozen file keeps UF_IMMUTABLE; clear every flag in
-            // the tree, deepest first, so unlink/rmdir are allowed. These are
-            // this app's own files inside its own container.
-            for (NSString *relative in [fm subpathsAtPath:unit].reverseObjectEnumerator) {
-                lchflags([unit stringByAppendingPathComponent:relative].fileSystemRepresentation, 0);
-            }
-            lchflags(unit.fileSystemRepresentation, 0);
-
-            unsigned long long size = wq_tree_count(unit, NSUIntegerMax).bytes;
-            NSString *error = nil;
-            if (wq_delete_backup(unit, &error)) {
-                removed++;
-                bytes += size;
-            } else {
-                failed++;
-                if (failures.count < 5) {
-                    [failures addObject:[NSString stringWithFormat:@"%@：%@", name,
-                                         error.length ? error : WQLocalized(@"unknown error")]];
-                }
-            }
+            [stale addObject:unit];   // names only; a few thousand at most
         }
     }
 
-    wq_log(@"backup sweep: %lu unit(s), removed %lu, failed %lu, freed %llu byte(s), retention %ld day(s)%@",
-           (unsigned long)units, (unsigned long)removed, (unsigned long)failed, bytes, (long)days,
+    // Measure first, with the same streaming walk, so the bar has a real
+    // denominator before the first byte goes.
+    NSMutableArray<NSNumber *> *sizes = [NSMutableArray arrayWithCapacity:stale.count];
+    unsigned long long total = 0;
+    BOOL stopped = NO;
+    for (NSString *unit in stale) {
+        @autoreleasepool {
+            unsigned long long size = wq_unit_bytes(unit);
+            [sizes addObject:@(size)];
+            total += size;
+        }
+    }
+
+    NSUInteger removed = 0, failed = 0;
+    unsigned long long bytes = 0;
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    NSDate *lastReport = nil;
+    if (report) report(0, total, 0);
+
+    for (NSUInteger index = 0; index < stale.count; index++) {
+        if (wq_memory_near_limit()) { stopped = YES; break; }
+        NSString *unit = stale[index];
+        unsigned long long unitBytes = 0;
+        NSString *error = nil;
+        BOOL ok = NO;
+        // One pool per unit: the fd walk and the purge make many short-lived
+        // strings, and without a drain they all stay in the dispatch block's
+        // pool until the whole store is done.
+        @autoreleasepool {
+            ok = wq_delete_backup_counting(unit, &unitBytes, &error);
+        }
+        bytes += unitBytes;
+        if (ok) {
+            removed++;
+        } else {
+            failed++;
+            if (failures.count < 5) {
+                [failures addObject:[NSString stringWithFormat:@"%@：%@", unit.lastPathComponent,
+                                     error.length ? error : WQLocalized(@"unknown error")]];
+            }
+        }
+        // malloc does not return freed pages to the system by itself; the
+        // clear flow learned this the hard way. Hand them back about every
+        // twenty units so the footprint tracks live objects, not history.
+        if ((removed + failed) % 20 == 0) malloc_zone_pressure_relief(NULL, 0);
+        if (report) {
+            NSDate *tick = NSDate.date;
+            BOOL last = index + 1 == stale.count;
+            if (!lastReport || last || [tick timeIntervalSinceDate:lastReport] >= 0.1) {
+                lastReport = tick;
+                report(bytes, total, removed);
+            }
+        }
+    }
+    if (report) report(bytes, total, removed);
+
+    wq_log(@"backup sweep: %lu unit(s), %lu stale, removed %lu, failed %lu, freed %llu of %llu byte(s), retention %ld day(s)%@%@",
+           (unsigned long)units, (unsigned long)stale.count, (unsigned long)removed, (unsigned long)failed,
+           bytes, total, (long)days,
+           stopped ? @", stopped: memory near the limit" : @"",
            failures.count ? [@"; first failures: " stringByAppendingString:[failures componentsJoinedByString:@", "]] : @"");
     return @{ @"units": @(units), @"removed": @(removed), @"failed": @(failed),
-              @"bytes": @(bytes), @"failures": failures };
+              @"bytes": @(bytes), @"totalBytes": @(total), @"stopped": @(stopped),
+              @"failures": failures };
+}
+
+NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays)
+{
+    return wq_purge_stale_backups_reporting(maxAgeDays, nil);
 }
 
 static int wq_open_directory_flags(NSString *path, int flags)

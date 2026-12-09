@@ -388,15 +388,24 @@ final class Channel {
         var removed = 0
         var failed = 0
         var bytes: UInt64 = 0
+        /// 这一轮要删的 unit 的总字节（进度条的分母）。
+        var totalBytes: UInt64 = 0
+        /// 内存接近单进程上限，底层清到一半主动停下了。
+        var stopped = false
         /// 前几个删不掉的 unit：名字＋原因。
         var failures: [String] = []
     }
 
     /// 清掉通道写前快照库里超过 days 天的 unit。按 unit 名字里的时间判龄，
-    /// 不看文件夹时间（再次写入同一 unit 会刷新文件夹时间）；删除前先清
-    /// 冻结标志。底层每次都会写一条汇总日志（检查/删掉/失败/腾出）。
-    func purgeStaleChannelBackups(olderThanDays days: Int = 2) -> BackupSweep {
-        let counts = raw.purgeStaleBackups(days)
+    /// 不看文件夹时间（再次写入同一 unit 会刷新文件夹时间）。底层一个 unit
+    /// 一个 unit 地流式走树、边删边回报真实字节，不拿整棵树的路径列表；
+    /// 内存快见底时停下并置 stopped。删除走和「删除备份」同一条 fd 路径，
+    /// 冻结标志在 EPERM 时逐个清掉。
+    func purgeStaleChannelBackups(olderThanDays days: Int = 2,
+                                  progress: ((_ freed: UInt64, _ total: UInt64, _ removed: Int) -> Void)? = nil) -> BackupSweep {
+        let counts = raw.purgeStaleBackups(days) { freed, total, removed in
+            progress?(freed, total, Int(removed))
+        }
         func number(_ key: String) -> UInt64 {
             (counts[key] as? NSNumber)?.uint64Value ?? 0
         }
@@ -405,6 +414,8 @@ final class Channel {
         sweep.removed = Int(number("removed"))
         sweep.failed = Int(number("failed"))
         sweep.bytes = number("bytes")
+        sweep.totalBytes = number("totalBytes")
+        sweep.stopped = (counts["stopped"] as? NSNumber)?.boolValue ?? false
         sweep.failures = counts["failures"] as? [String] ?? []
         return sweep
     }

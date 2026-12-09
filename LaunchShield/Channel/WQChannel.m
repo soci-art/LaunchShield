@@ -1083,8 +1083,9 @@ skipDirSubstrings:(NSArray<NSString *> *)skipDirSubstrings
 }
 
 - (NSDictionary<NSString *, id> *)purgeStaleBackups:(NSInteger)days
+                                           progress:(void (^_Nullable)(unsigned long long, unsigned long long, NSUInteger))progress
 {
-    return wq_purge_stale_backups(days);
+    return wq_purge_stale_backups_reporting(days, progress);
 }
 
 - (WQOp *)md5OfFile:(NSString *)path

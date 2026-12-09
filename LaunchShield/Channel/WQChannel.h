@@ -140,9 +140,14 @@ skipDirSubstrings:(nullable NSArray<NSString *> *)skipDirSubstrings
 - (BOOL)isImmutable:(NSString *)path;
 
 /// 清掉通道写前快照库（Documents/Backups）里超过 days 天的 unit。
-/// 按 unit 名字里的时间判龄；带冻结标志的文件先清标志再删。
-/// 返回 counts 字典：units / removed / failed / bytes / failures（见 WQAccess.h）。
-- (NSDictionary<NSString *, id> *)purgeStaleBackups:(NSInteger)days;
+/// 按 unit 名字里的时间判龄；删除走和「删除备份」同一条 fd 路径，
+/// 冻结标志在 EPERM 时逐个清掉。progress 收到真实字节数
+///（已腾出 / 要腾出 / 已删 unit 数），内存快见底时底层会自己停下。
+/// 返回 counts 字典：units / removed / failed / bytes / totalBytes / stopped / failures。
+- (NSDictionary<NSString *, id> *)purgeStaleBackups:(NSInteger)days
+                                           progress:(void (^_Nullable)(unsigned long long freed,
+                                                                       unsigned long long total,
+                                                                       NSUInteger removed))progress;
 
 /// Streaming MD5 (hex, lower case) of a container file.
 - (WQOp *)md5OfFile:(NSString *)path;

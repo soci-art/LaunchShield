@@ -292,14 +292,13 @@ final class LibraryStore {
     /// 副本清标志）。
     static func removeTreeClearingFlags(_ url: URL) throws {
         let fm = FileManager.default
-        var items: [URL] = []
+        // 边走边清，不把整棵树的 URL 攒进数组：残留目录可能有几万个文件，
+        // 攒齐再删会在删除开始前就把 footprint 顶上去（2026-12-09 真机
+        // 清理时被 jetsam 杀，4 GB）。
         if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: nil) {
             while let child = enumerator.nextObject() as? URL {
-                items.append(child)
+                _ = lchflags(child.path, 0)
             }
-        }
-        for item in items.reversed() {
-            _ = lchflags(item.path, 0)
         }
         _ = lchflags(url.path, 0)
         try fm.removeItem(at: url)

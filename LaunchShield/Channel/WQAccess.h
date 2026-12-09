@@ -204,12 +204,20 @@ BOOL wq_delete_backup(NSString *path, NSString *_Nullable *_Nullable errorText);
 // snapshot roots (Documents/Backups, and Documents/AppBackups when it holds
 // stamp-named units). The age comes from the stamp in the unit name, not from
 // the folder's modification time: a unit that gains another snapshot keeps its
-// first time and would never expire that way. Before a unit goes, the BSD flags
-// of every file in it are cleared (deepest first), because a snapshot cloned
-// from a frozen file keeps UF_IMMUTABLE and unlink then answers EPERM - that is
-// how units survived every cleanup.
-// Returns a dictionary: units, removed, failed, bytes (NSNumber), and failures
-// (NSArray of up to five "name: reason" strings). Always logs one summary line.
+// first time and would never expire that way. A unit is removed through the
+// same fd-relative purge as an explicit backup delete, which clears the BSD
+// user locks (UF_IMMUTABLE / UF_APPEND) on EPERM - a snapshot cloned from a
+// frozen file keeps them and plain unlink fails.
+// The walk holds one directory entry at a time and drains an autorelease pool
+// per unit; the old subpathsAtPath: list took the app to per-process-limit at
+// 5.52 GB of backlog. `report` (may be nil) is called with (freed, total,
+// removed) at most about ten times a second and once at the end. When less
+// than ~256 MB of jetsam budget is left it stops, sets stopped, and returns.
+// Returns a dictionary: units, removed, failed, bytes, totalBytes, stopped
+// (NSNumber), and failures (NSArray of up to five "name: reason" strings).
+// Always logs one summary line.
+NSDictionary<NSString *, id> *wq_purge_stale_backups_reporting(NSInteger maxAgeDays,
+    void (^_Nullable report)(unsigned long long freed, unsigned long long total, NSUInteger removed));
 NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays);
 BOOL wq_rename(NSString *path, NSString *newName, NSString *_Nullable *_Nullable errorText);
 BOOL wq_rename_expecting(NSString *path, NSString *newName, NSDictionary<NSString *, NSNumber *> *_Nullable identity,
