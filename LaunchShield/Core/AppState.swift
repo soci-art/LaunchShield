@@ -2949,36 +2949,49 @@ DispatchQueue.main.async {
         }
     }
 
-    /// 清理残留备份文件（Grace 2026-12-09 定）：备份页仅在备份为空时
-    /// 显示。删的是备份文件夹顶层不挂任何现存记录的目录（老版本按份
-    /// 存的目录、备份/还原中途被杀留下的暂存目录）；纯本机文件操作，
-    /// 不走通道。进度按已腾出的字节走（真进度），结束把删掉的个数和
-    /// 腾出的大小报给界面弹窗。
+    /// 清理残留备份（Grace 2026-12-09 定）：入口集中在备份记录页，一次清两处。
+    /// 1) 通道写前快照库 Documents/Backups：按 unit 名字里的时间判龄，超过
+    ///    2 天的整套删掉（快照带冻结标志时先清标志再删）。这个库以前只进
+    ///    不出，真机积压到 5.52 GB（2026-12-09 工单）。
+    /// 2) 本机备份文件夹顶层不挂任何现存记录的目录（老版本按份存的目录、
+    ///    备份/还原中途被杀留下的暂存目录）。
+    /// 纯本机文件操作，不走通道。进度按已腾出的字节走（真进度），结束把
+    /// 删掉的个数和腾出的大小报给界面弹窗。
     func cleanOrphanedBackups(completion: @escaping (_ icon: String, _ title: String, _ message: String) -> Void) {
         guard !isBusy else { return }
-        guard let orphans = store.orphanedBackupDirectories() else {
-            completion("exclamationmark.triangle", "清理残留备份文件", "备份索引读取失败，这次先不清理。")
-            return
-        }
-        guard !orphans.isEmpty else {
-            completion("info.circle", "清理残留备份文件", "没有发现残留备份文件。")
-            return
-        }
+        // 索引在主线程读；索引读不出来时不猜（可能把活备份删了）。
+        let orphans = store.orphanedBackupDirectories()
         isBusy = true
-        busyText = "正在清理残留备份文件…"
+        busyText = "正在清理残留备份…"
         work.async {
+            // 通道快照库：底层一条汇总日志（检查/删掉/失败/腾出）。
+            let sweep = self.channel.purgeStaleChannelBackups(olderThanDays: 2)
+            var parts: [String] = []
+            if sweep.removed > 0 {
+                parts.append("通道快照库删掉 \(sweep.removed) 个 unit，腾出约 \(Format.bytes(sweep.bytes))")
+            }
+            if sweep.failed > 0 {
+                parts.append("通道快照库 \(sweep.failed) 个没删掉")
+            }
+            if !sweep.failures.isEmpty {
+                self.log("通道快照库清理失败：\(sweep.failures.prefix(3).joined(separator: "；"))", .warning)
+            }
+
+            // 本机备份文件夹的残留目录。
             // 先逐个量大小：总数和总字节都知道了，进度条才是真的。
             var sizes: [(url: URL, size: Int64)] = []
             var total: Int64 = 0
-            for url in orphans {
+            for url in orphans ?? [] {
                 let size = LibraryStore.directorySize(url)
                 sizes.append((url, size))
                 total += size
             }
-            DispatchQueue.main.async {
-                self.workProgress = WorkProgress(label: "正在清理残留备份文件", done: 0,
-                                                 total: Int(total), detail: "已删 0 / \(sizes.count) 个文件夹",
-                                                 isBytes: true)
+            if !sizes.isEmpty {
+                DispatchQueue.main.async {
+                    self.workProgress = WorkProgress(label: "正在清理残留备份", done: 0,
+                                                     total: Int(total), detail: "已删 0 / \(sizes.count) 个文件夹",
+                                                     isBytes: true)
+                }
             }
             var freed: Int64 = 0
             var deleted = 0
@@ -2993,13 +3006,13 @@ DispatchQueue.main.async {
                     // 失败原因必须进日志：首轮真机 1,974 个删不掉时日志
                     // 里只有个数、没原因，只能靠猜（2026-12-09 教训）。
                     if failed <= 5 {
-                        self.log("清理残留备份文件：删不掉 \(entry.url.lastPathComponent)：\(error.localizedDescription)", .warning)
+                        self.log("清理残留备份：删不掉 \(entry.url.lastPathComponent)：\(error.localizedDescription)", .warning)
                     }
                 }
                 let freedNow = freed
                 let deletedNow = deleted
                 DispatchQueue.main.async {
-                    self.workProgress = WorkProgress(label: "正在清理残留备份文件", done: Int(freedNow),
+                    self.workProgress = WorkProgress(label: "正在清理残留备份", done: Int(freedNow),
                                                      total: Int(total), detail: "已删 \(deletedNow) / \(sizes.count) 个文件夹",
                                                      isBytes: true)
                 }
@@ -3009,11 +3022,22 @@ DispatchQueue.main.async {
                 self.busyText = ""
                 self.workProgress = nil
                 if deleted > 0 {
-                    self.log("清理残留备份文件：删掉 \(deleted) 个文件夹，腾出 \(freed) 字节\(failed > 0 ? "；另有 \(failed) 个没删掉" : "")", .success)
-                    completion("checkmark.circle", "清理完成", "删掉 \(deleted) 个残留文件夹，腾出约 \(Format.bytes(UInt64(freed)))。")
+                    parts.append("删掉 \(deleted) 个残留文件夹，腾出约 \(Format.bytes(UInt64(freed)))")
+                }
+                if failed > 0 {
+                    parts.append("\(failed) 个残留文件夹没删掉")
+                }
+                if orphans == nil {
+                    parts.append("备份索引读取失败，本机备份这次没清")
+                }
+                if parts.isEmpty {
+                    completion("info.circle", "清理残留备份", "没有发现可以清理的残留备份。")
                 } else {
-                    self.log("清理残留备份文件：\(failed) 个文件夹都没删掉", .warning)
-                    completion("exclamationmark.triangle", "清理残留备份文件", "残留文件夹没能删掉，请稍后再试。")
+                    let failedTotal = failed + sweep.failed + (orphans == nil ? 1 : 0)
+                    let message = parts.joined(separator: "。") + "。"
+                    self.log("清理残留备份：\(message)", failedTotal > 0 ? .warning : .success)
+                    completion(failedTotal > 0 ? "exclamationmark.triangle" : "checkmark.circle",
+                               failedTotal > 0 ? "清理残留备份" : "清理完成", message)
                 }
             }
         }

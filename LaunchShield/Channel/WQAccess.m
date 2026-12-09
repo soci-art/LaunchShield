@@ -1152,6 +1152,14 @@ static BOOL wq_backup_fd(NSString *path, int fd, NSString *unitStamp, NSString *
         struct stat clonedStat = {0}, sourceStat = {0};
         if (cloned >= 0 && fstat(cloned, &clonedStat) == 0 && fstat(fd, &sourceStat) == 0 &&
             clonedStat.st_size == sourceStat.st_size && fsync(cloned) == 0) {
+            // The clone inherited the source's BSD flags, including the
+            // UF_IMMUTABLE of a frozen original. That flag then made every
+            // later unlink/rmdir inside the unit fail with EPERM, which is how
+            // snapshots survived cleanup. User locks mean nothing on a
+            // snapshot, so drop them here.
+            const uint32_t userLocks = UF_IMMUTABLE | UF_APPEND;
+            if (clonedStat.st_flags & userLocks)
+                fchflags(cloned, clonedStat.st_flags & ~userLocks);
             ok = YES;
         } else {
             error = wq_errno(errno);
@@ -2231,6 +2239,77 @@ BOOL wq_delete_backup(NSString *path, NSString **errorText)
     wq_log(@"delete backup: %@ -> %@", path, rc == 0 ? @"OK" : wq_errno(err));
     if (rc != 0 && errorText) *errorText = wq_errno(err);
     return rc == 0;
+}
+
+// When a unit was written: the name carries the local wall-clock time of the
+// first snapshot, so it is immune to a later write touching the folder's mtime
+// (a unit that gains a second file keeps its original time).
+static NSDate *wq_backup_stamp_date(NSString *stamp)
+{
+    if (!WQBackupStampValid(stamp)) return nil;
+    static NSDateFormatter *fmt;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fmt = [NSDateFormatter new];
+        fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        fmt.calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+        fmt.lenient = NO;
+        fmt.dateFormat = @"yyyyMMdd-HHmmss";
+    });
+    @synchronized (fmt) {
+        return [fmt dateFromString:[stamp substringToIndex:15]];
+    }
+}
+
+NSDictionary<NSString *, id> *wq_purge_stale_backups(NSInteger maxAgeDays)
+{
+    NSInteger days = MAX(0, maxAgeDays);
+    NSTimeInterval maxAge = (NSTimeInterval)days * 24 * 60 * 60;
+    NSDate *now = NSDate.date;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    NSUInteger units = 0, removed = 0, failed = 0;
+    unsigned long long bytes = 0;
+
+    for (NSString *root in @[wq_backup_root(), wq_app_backup_root()]) {
+        NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:root error:NULL];
+        for (NSString *name in names) {
+            NSString *unit = [root stringByAppendingPathComponent:name];
+            BOOL isDirectory = NO;
+            if (![fm fileExistsAtPath:unit isDirectory:&isDirectory] || !isDirectory) continue;
+            NSDate *written = wq_backup_stamp_date(name);
+            if (!written) continue;   // not a unit name: this sweep does not own it
+            units++;
+            if (now.timeIntervalSinceDate(written) <= maxAge) continue;
+
+            // A snapshotted frozen file keeps UF_IMMUTABLE; clear every flag in
+            // the tree, deepest first, so unlink/rmdir are allowed. These are
+            // this app's own files inside its own container.
+            for (NSString *relative in fm.subpathsAtPath(unit).reverseObjectEnumerator) {
+                lchflags([unit stringByAppendingPathComponent:relative].fileSystemRepresentation, 0);
+            }
+            lchflags(unit.fileSystemRepresentation, 0);
+
+            unsigned long long size = wq_tree_count(unit, NSUIntegerMax).bytes;
+            NSString *error = nil;
+            if (wq_delete_backup(unit, &error)) {
+                removed++;
+                bytes += size;
+            } else {
+                failed++;
+                if (failures.count < 5) {
+                    [failures addObject:[NSString stringWithFormat:@"%@：%@", name,
+                                         error.length ? error : WQLocalized(@"unknown error")]];
+                }
+            }
+        }
+    }
+
+    wq_log(@"backup sweep: %lu unit(s), removed %lu, failed %lu, freed %llu byte(s), retention %ld day(s)%@",
+           (unsigned long)units, (unsigned long)removed, (unsigned long)failed, bytes, (long)days,
+           failures.count ? [@"; first failures: " stringByAppendingString:[failures componentsJoinedByString:@", "]] : @"");
+    return @{ @"units": @(units), @"removed": @(removed), @"failed": @(failed),
+              @"bytes": @(bytes), @"failures": failures };
 }
 
 static int wq_open_directory_flags(NSString *path, int flags)
