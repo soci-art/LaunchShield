@@ -45,14 +45,6 @@ struct BackupsView: View {
                             framedButton("全部删除", tint: Color.red) { showDeleteAll = true }
                             framedButton("全部还原", tint: Color.accentCyan) { showRestoreAll = true }
                         }
-                        // 清理残留备份文件（2026-12-09 工单）：同时清通道写前
-                        // 快照库 Documents/Backups 里超过保留期的 unit。记录
-                        // 不为空时也要能点，不然积压的旧快照一直没入口。
-                        framedButton("清理残留备份文件", tint: Color.accentCyan) {
-                            state.cleanOrphanedBackups { icon, title, message in
-                                cleanupResult = CleanupResult(icon: icon, title: title, message: message)
-                            }
-                        }
                         VStack(spacing: 0) {
                             ForEach(Array(appGroups.enumerated()), id: \.element.bundleID) { index, group in
                                 if index > 0 {
