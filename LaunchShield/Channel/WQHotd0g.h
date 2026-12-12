@@ -65,9 +65,10 @@ NSDictionary<NSString *, id> *hd_reachability(void);
 /// How this process was signed: bundle id, `application-identifier`, team,
 /// the Siri entitlement, and whether the embedded profile carries it.
 ///
-/// Diagnostic only — but the one thing worth reading here is `matchesBundle`: a
-/// re-signed build whose bundle id does not belong to its App ID is the first
-/// suspect when a system service refuses the connection.
+/// Diagnostic only. `matchesBundle` says whether the bundle id belongs to the
+/// process's own `application-identifier`; it is context for a refusal report,
+/// never a precondition — a build whose bundle id differs from its certificate's
+/// App ID has been measured working, so nothing gates on this value.
 /// Keys: `bundleIdentifier`, `applicationIdentifier`, `teamIdentifier`,
 /// `siriEntitlement`, `profilePresent`, `profileHasSiri`, `matchesBundle`,
 /// `summary`.
