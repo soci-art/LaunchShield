@@ -225,6 +225,12 @@ final class AppState: ObservableObject {
     @Published private(set) var diagnosing = false
     /// 诊断单飞：一次只跑一份。
     private var diagnosisInFlight = false
+    /// 每次诊断的编号：超时或换代之后，旧结果不再写回界面。
+    private var diagnosisToken = 0
+    /// 诊断走自己的并发队列，不占 work 那条串行队列：一次握手卡住时，
+    /// 后面的重试还排得上队（串行队列会把重试一起堵死）。
+    private static let diagnosisQueue =
+        DispatchQueue(label: "com.sociart.launchshield.diagnosis", qos: .userInitiated, attributes: .concurrent)
 
     /// 通道没就绪之前，除了「检测更新」和「日志」，其它功能一律置灰。
     var featureLocked: Bool { editionMismatch || forceLocked || !channelReady }
@@ -884,13 +890,31 @@ final class AppState: ObservableObject {
         diagnosisInFlight = true
         diagnosing = true
         channelChecking = true
-        work.async {
+        diagnosisToken += 1
+        let token = diagnosisToken
+
+        // 看门狗：底层是同步握手，没有回执时原来会一直卡在「诊断中」，
+        // 只能把应用从后台划掉才能恢复。到点就把界面放出来，让用户能重试
+        // 或换通道；真正的调用留在后台自己收尾。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.diagnosisInFlight, self.diagnosisToken == token else { return }
+            self.diagnosisInFlight = false
+            self.diagnosing = false
+            self.channelChecking = false
+            self.channelReady = false
+            self.diagnosisText = "诊断没有回应（15 秒）：这条通道的握手卡住了。再点一次「可用性诊断」会先断开重建连接再试；还不行就换一条通道。"
+            self.log("通道诊断超时（15 秒），已停止等待", .warning)
+        }
+
+        Self.diagnosisQueue.async {
             let detectedMethod = self.channel.signMethod
             let choice = self.channel.selectedChannel
             let result = self.channel.runDiagnosis()
             let route = self.channel.routeDetail
             let group = self.channel.groupText
             DispatchQueue.main.async {
+                // 超时之后旧结果不再覆盖界面。
+                guard self.diagnosisToken == token else { return }
                 self.diagnosisInFlight = false
                 self.diagnosing = false
                 self.channelChecking = false

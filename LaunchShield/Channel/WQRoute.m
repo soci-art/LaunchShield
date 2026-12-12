@@ -365,18 +365,34 @@ static BOOL wq_route_diagnose_query(NSString **detail)
 
 static BOOL wq_route_diagnose_hotd0g(NSString **detail)
 {
-    NSDictionary<NSString *, id> *signing = hd_signing();
-    if ([signing[@"matchesBundle"] respondsToSelector:@selector(boolValue)] &&
-        ![signing[@"matchesBundle"] boolValue]) {
-        *detail = @"签名不自洽：application-identifier 指向的不是当前 bundle id。用证书的 App ID 重签（bundle id 必须等于它）再来诊断。";
-        return NO;
-    }
+    // 每次诊断都从一条新连接开始。上一次半死不活的会话会让后面的调用一直
+    // 等回执——界面上就是永远“诊断中”，杀掉应用再开才恢复。
+    hd_disconnect();
+    wq_log(@"hotd0g: 开始探测（先断开旧连接）");
+
+    // 探测是唯一的能力证明，放在签名检查前面：签名信息只用来解释失败，
+    // 不能挡在探测之前。
     NSDictionary<NSString *, id> *probe = hd_probe();
-    if (![probe[@"ok"] boolValue]) {
+    BOOL ok = [probe[@"ok"] boolValue];
+    wq_log(@"hotd0g: 探测%@（strategy=%@ arity=%@ %@ ms）",
+           ok ? @"通过" : @"失败", probe[@"strategy"] ?: @"?", probe[@"replyArity"] ?: @"?",
+           probe[@"ms"] ?: @"?");
+
+    if (!ok) {
+        NSDictionary<NSString *, id> *signing = hd_signing();
+        BOOL matches = [signing[@"matchesBundle"] respondsToSelector:@selector(boolValue)]
+            ? [signing[@"matchesBundle"] boolValue] : YES;
         NSString *error = [probe[@"error"] isKindOfClass:NSString.class] ? probe[@"error"] : @"握手没有回应";
-        *detail = [NSString stringWithFormat:@"hotd0g 探测失败：%@。签名匹配时仍不通，就是这个系统构建把服务关了。", error];
+        if (!matches) {
+            *detail = [NSString stringWithFormat:
+                @"签名不自洽：application-identifier 指向的不是当前 bundle id（%@）。用证书的 App ID 重签再来诊断。",
+                [signing[@"summary"] isKindOfClass:NSString.class] ? signing[@"summary"] : @"?"];
+        } else {
+            *detail = [NSString stringWithFormat:@"hotd0g 探测失败：%@（签名匹配，问题在服务侧或系统构建）。", error];
+        }
         return NO;
     }
+
     NSDictionary<NSString *, id> *grant = hd_grant(@"/private/var/mobile/Containers/Data");
     if (![grant[@"ok"] boolValue]) {
         NSString *error = [grant[@"error"] isKindOfClass:NSString.class] ? grant[@"error"] : @"取不到沙盒扩展";
