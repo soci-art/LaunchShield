@@ -617,7 +617,31 @@ NSDictionary<NSString *, id> *hd_reachability(void) {
     return gReachability;
 }
 
+/// The last probe verdict and when it was taken.
+///
+/// The daemon is started on demand, and launchd throttles a job that keeps being
+/// spawned: a burst of probes (auto diagnosis at launch, the user tapping 诊断,
+/// a retry) can leave the service refusing connections for a while — which then
+/// reads exactly like "this build closed the channel". So "ask again" must not
+/// mean "ask constantly": a fresh success is reused, and a fresh failure is left
+/// alone until it can have changed.
+static NSDictionary<NSString *, id> *gCachedProbe = nil;
+static NSTimeInterval gCachedProbeAt = 0;
+
 NSDictionary<NSString *, id> *hd_probe(void) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (gCachedProbe) {
+        NSTimeInterval age = now - gCachedProbeAt;
+        BOOL previousOK = [gCachedProbe[@"ok"] boolValue];
+        NSTimeInterval window = previousOK ? 10.0 : 30.0;
+        if (age < window) {
+            NSMutableDictionary *cached = [gCachedProbe mutableCopy];
+            cached[@"cached"] = @YES;
+            cached[@"age"] = @(age);
+            return cached;
+        }
+    }
+
     NSDate *startDate = [NSDate date];
     NSMutableArray<NSString *> *trace = [NSMutableArray array];
 
@@ -683,6 +707,8 @@ NSDictionary<NSString *, id> *hd_probe(void) {
     }
     L(@"probe: %@（strategy %ld，arity %ld）", passed ? @"通过" : @"失败",
       (long)startStrategy, (long)startArity);
+    gCachedProbe = [out copy];
+    gCachedProbeAt = [NSDate timeIntervalSinceReferenceDate];
     return out;
 }
 

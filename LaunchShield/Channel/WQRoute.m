@@ -267,7 +267,7 @@ NSString *wq_route_detail(void)
         case WQRouteStateWorse:
             return [NSString stringWithFormat:@"worse_query（iOS %@，已检测到进程可用的共享组）", version];
         case WQRouteStateHotd0g:
-            return [NSString stringWithFormat:@"hotd0g（iOS %@，不需要共享组；bundle id 必须与证书的 App ID 一致）", version];
+            return [NSString stringWithFormat:@"hotd0g（iOS %@，不需要共享组；证书签名、自签均可）", version];
         case WQRouteStateKernel:
             return [NSString stringWithFormat:@"kernel（iOS %@，不需要共享组，需要先启动一次内核）", version];
         case WQRouteStateMissingAppGroup:
@@ -383,12 +383,23 @@ static BOOL wq_route_diagnose_hotd0g(NSString **detail)
         BOOL matches = [signing[@"matchesBundle"] respondsToSelector:@selector(boolValue)]
             ? [signing[@"matchesBundle"] boolValue] : YES;
         NSString *error = [probe[@"error"] isKindOfClass:NSString.class] ? probe[@"error"] : @"握手没有回应";
-        if (!matches) {
+        // Field evidence (Drift 3.5.2(11), same device): a build whose
+        // application-identifier names a different app id than its bundle id
+        // still resolves and writes. Signing is recorded, never blamed. What
+        // actually produces this failure is the daemon not being up — usually
+        // throttled by repeated spawns.
+        NSString *signingNote = matches
+            ? @""
+            : [NSString stringWithFormat:@"（签名信息仅记录：application-identifier 与 bundle id 不同不影响使用，%@）",
+               [signing[@"summary"] isKindOfClass:NSString.class] ? signing[@"summary"] : @"?"];
+        if ([probe[@"cached"] boolValue]) {
             *detail = [NSString stringWithFormat:
-                @"签名不自洽：application-identifier 指向的不是当前 bundle id（%@）。用证书的 App ID 重签再来诊断。",
-                [signing[@"summary"] isKindOfClass:NSString.class] ? signing[@"summary"] : @"?"];
+                @"hotd0g 刚探测过（%@ 秒前），结论是失败；等一会儿再点诊断，短时间内反复探测会被系统节流。上次原因：%@。%@",
+                probe[@"age"] ?: @"?", error, signingNote];
         } else {
-            *detail = [NSString stringWithFormat:@"hotd0g 探测失败：%@（签名匹配，问题在服务侧或系统构建）。", error];
+            *detail = [NSString stringWithFormat:
+                @"hotd0g 探测失败：%@。服务是按需启动的，反复探测会被系统节流——等几十秒再诊断；持续失败才考虑这个系统构建已关掉这条路。%@",
+                error, signingNote];
         }
         return NO;
     }
