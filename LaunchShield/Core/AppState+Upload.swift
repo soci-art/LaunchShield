@@ -22,7 +22,7 @@ extension AppState {
             return
         }
         let records: [[String: Any]] = uploadCandidates.map { candidate -> [String: Any] in
-            let record: [String: Any] = [
+            var record: [String: Any] = [
                 "bundleID": candidate.bundleID as Any? ?? NSNull(),
                 "groupID": candidate.groupID as Any? ?? NSNull(),
                 "appName": candidate.appName,
@@ -35,6 +35,13 @@ extension AppState {
                 "evidence": candidate.evidence.map { LaunchHackContentAnalyzer.displayURLs(in: $0) },
                 "mediaDetails": candidate.mediaDetails as Any? ?? NSNull()
             ]
+            // 用户标记的广告配置文件：带命中信号与键名结构，
+            // 不带任何值/原文。
+            if let signals = candidate.configSignals {
+                record["kind"] = "adConfig"
+                record["configSignals"] = signals
+                record["configKeyStructure"] = candidate.configKeyStructure as Any? ?? NSNull()
+            }
             return record
         }
         let payload: [String: Any] = [

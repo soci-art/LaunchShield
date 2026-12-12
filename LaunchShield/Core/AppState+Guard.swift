@@ -221,13 +221,33 @@ extension AppState {
         }
         let wasImmutable = channel.isImmutable(file.path)
         let located = locateFile(path: file.path, relativePath: file.relativePath, ownerID: ownerID)
+        // 已经是合法空配置的 json/plist：冻着就什么都不用做（免得
+        // 每轮巡查都备份重写一遍）；没冻上就只补冻结并登记配方。
+        if EmptyConfigPayload.isAlreadyEmpty(path: file.path, size: file.size, channel: channel) {
+            if wasImmutable { return false }
+            do {
+                try channel.setImmutable(file.path, true)
+                guard channel.isImmutable(file.path) else { return false }
+            } catch {
+                return false
+            }
+            if located.isKnown {
+                newRecipes.append(Recipe(id: UUID(), bundleID: ownerID, appName: ownerName,
+                                         relativePath: file.relativePath, createdAt: Date(),
+                                         frozen: true, placeholder: false, lastCheckedAt: Date(),
+                                         lastState: RecipeState.frozen.rawValue,
+                                         groupID: located.groupID, source: source))
+            }
+            return true
+        }
         if useFastMode {
             do {
                 if wasImmutable { try channel.setImmutable(file.path, false) }
                 guard let version = try? channel.fileVersion(file.path) else {
                     throw ChannelFailure("无法读取文件身份")
                 }
-                try channel.clearAndFreeze(file.path, matching: version)
+                try clearAndFreezeContents(path: file.path, relativePath: file.relativePath,
+                                           matching: version)
                 if located.isKnown {
                     newRecipes.append(Recipe(id: UUID(), bundleID: ownerID, appName: ownerName,
                                              relativePath: file.relativePath, createdAt: Date(),
@@ -244,7 +264,8 @@ extension AppState {
         }
         do {
             let current = try channel.inspectItem(at: file.path)
-            guard let current, !current.isDirectory, !current.isSymlink, current.size > 0 else {
+            guard let current, !current.isDirectory, !current.isSymlink,
+                  current.size > 0 || EmptyConfigPayload.isConfigPath(file.relativePath) else {
                 throw ChannelFailure("目标不存在、不是普通文件或已经为空")
             }
             let record = try backupManager.backup(path: file.path,
@@ -267,8 +288,10 @@ extension AppState {
                   preWriteItem.size == record.originalSize else {
                 throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
             }
-            // truncate 会在写入前再核对身份和 MD5，这里不重复整文件读。
-            try channel.truncate(file.path, matching: record.sourceVersion, expectedMD5: record.md5)
+            // clearContents 会在写入前再核对身份，这里不重复整文件读；
+            // json/plist 写合法空内容，其余截成 0 字节。
+            try clearContents(path: file.path, relativePath: file.relativePath,
+                              matching: record.sourceVersion, expectedMD5: record.md5)
             var frozen = false
             do {
                 try channel.setImmutable(file.path, true)

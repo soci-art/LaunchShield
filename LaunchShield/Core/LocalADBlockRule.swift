@@ -372,6 +372,26 @@ enum LocalADBlockRule {
         "wb_ad_cache.plist": ("微博广告配置 (Plist)", "Weibo Ad Config (Plist)")
     ]
 
+    /// LaunchHack 配置识别用：文件名是不是内置名单里的已知开屏
+    /// 广告配置文件（那 15 个确切名字）。
+    static func isExactAdConfigFile(name: String) -> Bool {
+        exactAdConfigFiles[name.lowercased()] != nil
+    }
+
+    /// LaunchHack 配置识别用：相对路径是不是落在已知广告 SDK 目录
+    /// 里面（云端规则目录，或名字能认出的广告文件夹）。
+    static func isInKnownAdDirectory(relativePath: String) -> Bool {
+        let lower = relativePath.lowercased()
+        for group in thirdPartyCacheGroups {
+            for directory in group.directories {
+                let dir = directory.lowercased()
+                if lower.hasPrefix(dir + "/") { return true }
+            }
+        }
+        let components = relativePath.split(separator: "/").map(String.init)
+        return components.dropLast().contains { classifyAdFolder(name: $0) != nil }
+    }
+
     private static func classifyAdFolder(name: String) -> (zh: String, en: String)? {
         let lower = name.lowercased()
         if neverTouchOrDescend.contains(lower) { return nil }
