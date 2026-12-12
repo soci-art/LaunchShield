@@ -1062,6 +1062,16 @@ BOOL wq_grant(NSString *path)
     // hotd0g: the VoiceShortcuts daemon resolves a forged bookmark and hands
     // back a real sandbox extension for the path.
     if (wq_route_is_hotd0g()) {
+        // 目录授权覆盖子树：父目录已经拿到扩展时不再为子路径跑一次握手。
+        // 这里不把子路径登记进 gGrants：它没有自己的句柄，登记进去会让
+        // LRU 淘汰时把父目录还在用的句柄释放掉。命中就当场成功，开销只是
+        // 一次最多 192 条的字符串前缀比较。
+        for (NSString *granted in gGrants.allKeys) {
+            if ([key hasPrefix:[granted stringByAppendingString:@"/"]]) {
+                [gGrantLock unlock];
+                return YES;
+            }
+        }
         NSDictionary<NSString *, id> *grant = hd_grant(key);
         int64_t hotHandle = [grant[@"handle"] respondsToSelector:@selector(longLongValue)]
             ? [grant[@"handle"] longLongValue] : -1;

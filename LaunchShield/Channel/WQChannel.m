@@ -756,10 +756,13 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
     wq_load_display_names();
     NSArray<NSString *> *roots = @[@"/private/var/mobile/Containers/Data/Application",
                                    @"/private/var/mobile/Containers/Data/PluginKitPlugin"];
-    if (wq_route_is_bad_query() || wq_route_is_hotd0g() || wq_kernel_active()) {
-        // bad_query grants a folder in one query, hotd0g grants one path at a
-        // time and the kernel chain has no sandbox left, so in all three cases
-        // both roots can be listed directly instead of waiting for a scan.
+    if (wq_route_is_bad_query() || wq_kernel_active()) {
+        // bad_query grants a folder in one query and the kernel chain has no
+        // sandbox left, so both roots can be listed directly. hotd0g is NOT
+        // listed directly: every container needs its own XPC grant there, and
+        // a full listing costs thousands of round trips (the app list never
+        // finishes). Its enumeration comes from the LaunchServices database
+        // below, which needs no filesystem access at all.
         for (NSString *root in roots) {
             for (NSString *name in wq_list(root, NULL) ?: @[]) {
                 if (!name.length || [name hasPrefix:@"."]) continue;
@@ -867,7 +870,9 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
     }
     wq_log(@"containers: shared group folder yielded %lu candidate paths", (unsigned long)paths.count);
     for (NSString *path in paths) {
-        NSString *identifier = [self metadataLabelForPath:path];
+        // hotd0g 下读 metadata 要一次 XPC 授权：先查映射，查不到才去读。
+        NSString *identifier = wq_route_is_hotd0g() ? wq_bundle_id_for_container(path) : nil;
+        if (!identifier.length) identifier = [self metadataLabelForPath:path];
         if (!identifier.length) identifier = [self labelForPath:path];
         if (!identifier.length) continue;
         WQAppContainer *container = [WQAppContainer new];
