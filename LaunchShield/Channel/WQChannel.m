@@ -404,7 +404,7 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
                     build[0] ? [NSString stringWithUTF8String:build] : @"未知"];
         }
         case WQRouteStateHotd0g:
-            return wq_route_diagnosis_detail() ?: @"hotd0g 还没通过可用性诊断：点一下「可用性诊断」跑一次（握手 + 取容器扩展）。签名里 bundle id 必须等于证书的 App ID。";
+            return wq_route_diagnosis_detail() ?: @"hotd0g 还没通过可用性诊断：点一下「可用性诊断」跑一次（握手 + 取容器扩展）。如果一直不过，看日志里的 stage 和 attempts——签名与证书 App ID 是否一致只是记录，不是门槛，不用为此重签。";
         case WQRouteStateKernel:
             return wq_kernel_running() ? @"kernel 正在启动，等它跑完再诊断。"
                 : (wq_kernel_failed() ? @"上次内核启动失败，重启应用再试。"

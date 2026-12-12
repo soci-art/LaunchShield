@@ -72,13 +72,13 @@ static hd_release_fn HDRelease(void) {
 #pragma mark - code signature
 
 /// How this process was actually signed, and whether the embedded profile knows
-/// about Siri. Diagnostic only: hotd0g needs no entitlement of its own, but when
-/// a connection is refused the first thing to rule out is a re-signed build whose
-/// `application-identifier` no longer matches its bundle id.
+/// about Siri. Diagnostic only: hotd0g needs no entitlement of its own and no
+/// particular signature.
 ///
-/// The check worth reading is `matchesBundle`: a sideload tool that renames the
-/// bundle id without the matching App ID leaves an application-identifier that
-/// points at a different app, and system services compare that.
+/// `matchesBundle` reports whether the bundle id belongs to the process's own
+/// `application-identifier`. It is recorded, not judged: the chain has been
+/// measured working on a build whose bundle id differs from its certificate's
+/// App ID, so a mismatch is context for a refusal report and nothing gates on it.
 NSDictionary<NSString *, id> *hd_signing(void) {
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
 
