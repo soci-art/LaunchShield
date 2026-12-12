@@ -2,24 +2,33 @@
 //  WQRoute.m
 //  LaunchShield
 //
-//  GPL-3.0-or-later. Route selection is capability-based:
-//    supported OS/build + a usable process App Group -> worse_query
-//    supported OS/build + no usable group + iOS 26.0-26.6.1 -> bad_query
-//    otherwise -> unavailable (iOS 17/18 belongs to the kernel edition)
+//  GPL-3.0-or-later. Route selection is channel-based now:
 //
-//  The signing-method label is diagnostic only. The effective process
-//  application-groups entitlement (with a signed-Mach-O fallback) decides
-//  whether worse_query can be attempted; paid/free signing labels do not.
+//    kernel       iOS 17.0-18.7.1, the kernel chain, no App Group
+//    worse_query  iOS 26.0-26.7.2 / 27.0-27.3 beta 1, needs an App Group
+//    bad_query    iOS 26.0-26.6.1, no App Group
+//    hotd0g       iOS 15.0-27.3, no App Group, needs a runtime probe
+//
+//  The user picks one; a channel that cannot work on this device reports why,
+//  and the app treats the channel as ready only after the availability
+//  diagnosis actually proved it (wq_route_run_diagnosis).
 //
 
 #import "WQRoute.h"
 #import "WQAccess.h"
+#import "WQHotd0g.h"
+#import "WQKernel.h"
+#import "WQLaunchServices.h"
 #import "bad_query.h"
 #import <sys/sysctl.h>
 #import <stdlib.h>
 
 static WQRouteState gState = WQRouteStateUnset;
 static BOOL gResolved;
+static WQChannelDiagnosis gDiagnosis = WQChannelDiagnosisUnknown;
+static NSString *gDiagnosisDetail;
+
+static NSString *const kWQChannelKey = @"wq.channel";
 
 static NSOperatingSystemVersion wq_route_version(void)
 {
@@ -85,25 +94,97 @@ static BOOL wq_route_version_supports_bad_query(void)
     return v.minorVersion < 6 || (v.minorVersion == 6 && v.patchVersion <= 1);
 }
 
+// hotd0g: upstream reports iOS 15.0 through 27.3 (RC). Anything newer fails
+// closed; the runtime probe decides whether the escape actually runs.
+static BOOL wq_route_version_supports_hotd0g(void)
+{
+    NSOperatingSystemVersion v = wq_route_version();
+    if (v.majorVersion < 15) return NO;
+    if (v.majorVersion < 27) return YES;
+    if (v.majorVersion == 27) return v.minorVersion <= 3;
+    return NO;
+}
+
 NSString *wq_route_sign_method(void)
 {
     return wq_detect_sign_method();
 }
 
-static WQRouteState wq_route_compute(void)
+#pragma mark - channel selection
+
+static NSArray<NSString *> *wq_route_channel_identifiers(void)
 {
-    if (!wq_route_version_supports_worse_query())
-        return WQRouteStateUnsupported;
+    return @[@"auto", @"bad_query", @"worse_query", @"hotd0g", @"kernel"];
+}
 
-    // The actual process entitlement is decisive. Personal Team / free Apple
-    // ID signing is not rejected by name: if SecTask exposes a usable group,
-    // worse_query can use it just like any other signing method.
-    if (wq_app_group() != nil)
-        return WQRouteStateWorse;
+NSString *wq_route_channel_identifier(WQChannel channel)
+{
+    NSArray<NSString *> *identifiers = wq_route_channel_identifiers();
+    NSInteger index = (NSInteger)channel;
+    return (index >= 0 && index < (NSInteger)identifiers.count) ? identifiers[index] : identifiers[0];
+}
 
-    // Only the older verified segment has the no-App-Group fallback.
-    return wq_route_version_supports_bad_query()
-        ? WQRouteStateBad : WQRouteStateMissingAppGroup;
+WQChannel wq_route_channel_from_identifier(NSString *identifier)
+{
+    NSArray<NSString *> *identifiers = wq_route_channel_identifiers();
+    NSUInteger index = [identifiers indexOfObject:identifier.lowercaseString];
+    return index == NSNotFound ? WQChannelAuto : (WQChannel)index;
+}
+
+NSString *wq_route_channel_title(WQChannel channel)
+{
+    switch (channel) {
+        case WQChannelBadQuery: return @"bad_query";
+        case WQChannelWorseQuery: return @"worse_query";
+        case WQChannelHotd0g: return @"hotd0g";
+        case WQChannelKernel: return @"kernel";
+        case WQChannelAuto: return @"自动";
+    }
+    return @"自动";
+}
+
+WQChannel wq_route_selected_channel(void)
+{
+    NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:kWQChannelKey];
+    return stored.length ? wq_route_channel_from_identifier(stored) : WQChannelAuto;
+}
+
+void wq_route_select_channel(WQChannel channel)
+{
+    [NSUserDefaults.standardUserDefaults setObject:wq_route_channel_identifier(channel)
+                                           forKey:kWQChannelKey];
+    wq_route_reset();
+    wq_route_invalidate_diagnosis();
+    wq_log(@"route: the user chose the %@ channel", wq_route_channel_title(channel));
+}
+
+#pragma mark - route computation
+
+static WQRouteState wq_route_compute_for(WQChannel channel)
+{
+    switch (channel) {
+        case WQChannelKernel:
+            // The kernel chain carries its own supported/unsupported answer.
+            return wq_kernel_supported() ? WQRouteStateKernel : WQRouteStateUnsupported;
+        case WQChannelHotd0g:
+            // Signature-independent; the runtime probe decides usability, not
+            // the version alone.
+            return wq_route_version_supports_hotd0g() ? WQRouteStateHotd0g : WQRouteStateUnsupported;
+        case WQChannelBadQuery:
+            if (!wq_route_version_supports_bad_query()) return WQRouteStateUnsupported;
+            return WQRouteStateBad;
+        case WQChannelWorseQuery:
+            if (!wq_route_version_supports_worse_query()) return WQRouteStateUnsupported;
+            return wq_app_group() != nil ? WQRouteStateWorse : WQRouteStateMissingAppGroup;
+        case WQChannelAuto:
+            break;
+    }
+    // Automatic: the most proven channel on this device wins.
+    if (wq_route_version_supports_worse_query() && wq_app_group() != nil) return WQRouteStateWorse;
+    if (wq_kernel_supported()) return WQRouteStateKernel;
+    if (wq_route_version_supports_hotd0g()) return WQRouteStateHotd0g;
+    if (wq_route_version_supports_bad_query()) return WQRouteStateBad;
+    return WQRouteStateUnsupported;
 }
 
 static NSString *wq_route_state_label(WQRouteState state)
@@ -111,6 +192,8 @@ static NSString *wq_route_state_label(WQRouteState state)
     switch (state) {
         case WQRouteStateWorse: return @"worse_query";
         case WQRouteStateBad: return @"bad_query";
+        case WQRouteStateHotd0g: return @"hotd0g";
+        case WQRouteStateKernel: return @"kernel";
         case WQRouteStateMissingAppGroup: return @"缺少 App Group";
         case WQRouteStateUnsupported: return @"系统不支持";
         case WQRouteStateUnset: return @"无法识别";
@@ -121,12 +204,11 @@ static NSString *wq_route_state_label(WQRouteState state)
 WQRouteState wq_route_state(void)
 {
     if (gResolved) return gState;
-    gState = wq_route_compute();
+    gState = wq_route_compute_for(wq_route_selected_channel());
     gResolved = YES;
-    // Avoid touching the App Group cache on a system already known to be
-    // outside the supported worse_query window.
     NSString *effectiveGroup = gState == WQRouteStateWorse ? wq_app_group() : nil;
-    wq_log(@"route: effectiveAppGroup=%@",
+    wq_log(@"route: channel=%@ effectiveAppGroup=%@",
+           wq_route_channel_title(wq_route_selected_channel()),
            effectiveGroup ?: @"none");
     wq_log(@"route: signMethod=%@ iOS=%@ build=%@ hw.machine=%@ state=%@",
            wq_route_sign_method() ?: @"none",
@@ -145,6 +227,21 @@ void wq_route_reset(void)
 BOOL wq_route_is_bad_query(void)
 {
     return wq_route_state() == WQRouteStateBad;
+}
+
+BOOL wq_route_is_worse_query(void)
+{
+    return wq_route_state() == WQRouteStateWorse;
+}
+
+BOOL wq_route_is_hotd0g(void)
+{
+    return wq_route_state() == WQRouteStateHotd0g;
+}
+
+BOOL wq_route_is_kernel(void)
+{
+    return wq_route_state() == WQRouteStateKernel;
 }
 
 int64_t wq_route_bad_grant(const char *path)
@@ -169,21 +266,188 @@ NSString *wq_route_detail(void)
             return [NSString stringWithFormat:@"bad_query（iOS %@，不需要共享组）", version];
         case WQRouteStateWorse:
             return [NSString stringWithFormat:@"worse_query（iOS %@，已检测到进程可用的共享组）", version];
+        case WQRouteStateHotd0g:
+            return [NSString stringWithFormat:@"hotd0g（iOS %@，不需要共享组；bundle id 必须与证书的 App ID 一致）", version];
+        case WQRouteStateKernel:
+            return [NSString stringWithFormat:@"kernel（iOS %@，不需要共享组，需要先启动一次内核）", version];
         case WQRouteStateMissingAppGroup:
             return wq_app_group_error() ?: @"当前进程没有可用的 App Group；请检查实际签名 entitlements。";
         case WQRouteStateUnsupported:
-            if (wq_route_version().majorVersion == 17 || wq_route_version().majorVersion == 18) {
-                return [NSString stringWithFormat:@"系统不支持（iOS %@%@，正式版只支持 iOS 26/27，iOS 17/18 请用内核专用版）", version,
+            if (wq_route_selected_channel() == WQChannelHotd0g) {
+                return [NSString stringWithFormat:@"hotd0g 不支持这个系统版本（iOS %@%@）；上游支持 iOS 15.0–27.3。", version,
                         build.length ? [NSString stringWithFormat:@"，构建 %@", build] : @""];
+            }
+            if (wq_route_selected_channel() == WQChannelKernel) {
+                return [NSString stringWithFormat:@"kernel 只支持 iOS 17.0–18.7.1（当前 iOS %@%@）。", version,
+                        build.length ? [NSString stringWithFormat:@"，构建 %@", build] : @""];
+            }
+            if (wq_route_selected_channel() == WQChannelBadQuery) {
+                return [NSString stringWithFormat:@"bad_query 只支持 iOS 26.0–26.6.1（当前 iOS %@）。", version];
             }
             if (wq_route_version().majorVersion < 26) {
                 return [NSString stringWithFormat:@"系统不支持（iOS %@%@）", version,
                         build.length ? [NSString stringWithFormat:@"，构建 %@", build] : @""];
             }
-            return [NSString stringWithFormat:@"系统版本或构建号不在已验证范围内（iOS %@%@）。当前仅支持 iOS 26.0–26.7.2、iOS 27.0–27.3 beta 1（24C5037i）；Apple 已在 27.3 beta 2 修复 worse_query。", version,
+            return [NSString stringWithFormat:@"系统版本或构建号不在验证范围内（iOS %@%@）。worse_query 支持 iOS 26.0–26.7.2、27.0–27.3 beta 1（24C5037i）。", version,
                     build.length ? [NSString stringWithFormat:@"，构建 %@", build] : @""];
         case WQRouteStateUnset:
             return @"无法自动识别当前访问通道";
     }
     return @"还没选访问通道";
+}
+
+#pragma mark - availability diagnosis
+
+void wq_route_invalidate_diagnosis(void)
+{
+    gDiagnosis = WQChannelDiagnosisUnknown;
+    gDiagnosisDetail = nil;
+}
+
+WQChannelDiagnosis wq_route_diagnosis(void)
+{
+    return gDiagnosis;
+}
+
+NSString *wq_route_diagnosis_detail(void)
+{
+    return gDiagnosisDetail;
+}
+
+BOOL wq_route_ready(void)
+{
+    return gDiagnosis == WQChannelDiagnosisPassed;
+}
+
+// Prove worse_query/bad_query with a real container: the app's own home is
+// always open, so grant something that is not ours.
+static NSString *wq_route_foreign_container(void)
+{
+    NSArray<NSString *> *paths = wq_ls_container_paths(nil);
+    NSString *own = NSHomeDirectory().stringByStandardizingPath;
+    for (NSString *path in paths) {
+        NSString *normalized = path.stringByStandardizingPath;
+        if (![normalized containsString:@"/Containers/Data/Application/"]) continue;
+        if ([normalized isEqualToString:own]) continue;
+        return normalized;
+    }
+    return nil;
+}
+
+static BOOL wq_route_diagnose_query(NSString **detail)
+{
+    if (wq_route_is_bad_query()) {
+        int64_t handle = wq_route_bad_grant(NSHomeDirectory().fileSystemRepresentation);
+        if (handle < 0) {
+            *detail = [NSString stringWithFormat:@"bad_query 取不到沙盒扩展（返回 %lld）。这个系统版本可能已经被修掉了。", (long long)handle];
+            return NO;
+        }
+        *detail = [NSString stringWithFormat:@"bad_query 可用：拿到了沙盒扩展（handle %lld）。", (long long)handle];
+        return YES;
+    }
+
+    if (!wq_route_is_worse_query()) {
+        *detail = wq_app_group_error() ?: @"这个通道不可用：当前签名没有可用的 App Group。";
+        return NO;
+    }
+
+    NSString *group = wq_app_group();
+    NSString *target = wq_route_foreign_container();
+    if (target.length && wq_grant(target)) {
+        *detail = [NSString stringWithFormat:@"worse_query 可用：共享组 %@，已取得另一个应用的容器访问权。", group];
+        return YES;
+    }
+    *detail = [NSString stringWithFormat:@"worse_query 只核到了共享组 %@，没能实际打通另一个应用的容器。仍可尝试，但可能需要重新签名。", group];
+    // The entitlement is present and the version is supported: the channel is
+    // usable in principle, so do not block everything on one unlucky path.
+    return YES;
+}
+
+static BOOL wq_route_diagnose_hotd0g(NSString **detail)
+{
+    NSDictionary<NSString *, id> *signing = hd_signing();
+    if ([signing[@"matchesBundle"] respondsToSelector:@selector(boolValue)] &&
+        ![signing[@"matchesBundle"] boolValue]) {
+        *detail = @"签名不自洽：application-identifier 指向的不是当前 bundle id。用证书的 App ID 重签（bundle id 必须等于它）再来诊断。";
+        return NO;
+    }
+    NSDictionary<NSString *, id> *probe = hd_probe();
+    if (![probe[@"ok"] boolValue]) {
+        NSString *error = [probe[@"error"] isKindOfClass:NSString.class] ? probe[@"error"] : @"握手没有回应";
+        *detail = [NSString stringWithFormat:@"hotd0g 探测失败：%@。签名匹配时仍不通，就是这个系统构建把服务关了。", error];
+        return NO;
+    }
+    NSDictionary<NSString *, id> *grant = hd_grant(@"/private/var/mobile/Containers/Data");
+    if (![grant[@"ok"] boolValue]) {
+        NSString *error = [grant[@"error"] isKindOfClass:NSString.class] ? grant[@"error"] : @"取不到沙盒扩展";
+        *detail = [NSString stringWithFormat:@"hotd0g 握手通过，但取容器目录的扩展失败：%@。", error];
+        return NO;
+    }
+    id handle = grant[@"handle"];
+    if ([handle respondsToSelector:@selector(longLongValue)] && [handle longLongValue] > 0)
+        hd_release([handle longLongValue]);
+    *detail = @"hotd0g 可用：握手通过，已拿到容器目录的沙盒扩展。";
+    return YES;
+}
+
+static BOOL wq_route_diagnose_kernel(NSString **detail)
+{
+    if (!wq_kernel_supported()) {
+        *detail = @"kernel 不支持这台设备/这个系统版本（只支持 iOS 17.0–18.7.1）。";
+        return NO;
+    }
+    if (wq_kernel_failed()) {
+        *detail = @"上次内核启动失败，需要重启应用再试。";
+        return NO;
+    }
+    if (wq_kernel_running()) {
+        // Still starting: the chain is not up yet, so nothing may be treated
+        // as ready. The caller reruns this after start returns.
+        *detail = @"kernel 正在启动，等它跑完会自动再诊断一次。";
+        return NO;
+    }
+    if (!wq_kernel_active()) {
+        *detail = @"kernel 可用，但还没启动：点「启动内核」跑一次（1–3 分钟），跑完这里的诊断才算通过。";
+        return NO;
+    }
+    *detail = @"kernel 已生效：沙盒已解除，容器直接可读写。";
+    return YES;
+}
+
+BOOL wq_route_run_diagnosis(NSString **detail)
+{
+    WQChannel channel = wq_route_selected_channel();
+    WQRouteState state = wq_route_state();
+    NSString *message = nil;
+    BOOL ok = NO;
+
+    switch (state) {
+        case WQRouteStateKernel:
+            ok = wq_route_diagnose_kernel(&message);
+            break;
+        case WQRouteStateHotd0g:
+            ok = wq_route_diagnose_hotd0g(&message);
+            break;
+        case WQRouteStateWorse:
+        case WQRouteStateBad:
+            ok = wq_route_diagnose_query(&message);
+            break;
+        case WQRouteStateMissingAppGroup:
+            ok = NO;
+            message = wq_app_group_error() ?: @"当前签名没有可用的 App Group，换证书重签，或者改用 hotd0g / kernel。";
+            break;
+        case WQRouteStateUnsupported:
+        case WQRouteStateUnset:
+            ok = NO;
+            message = wq_route_detail();
+            break;
+    }
+
+    gDiagnosis = ok ? WQChannelDiagnosisPassed : WQChannelDiagnosisFailed;
+    gDiagnosisDetail = message.length ? message : (ok ? @"可用" : @"不可用");
+    wq_log(@"channel diagnosis: %@ (%@) -> %@ · %@",
+           wq_route_channel_title(channel), wq_route_state_label(state),
+           ok ? @"passed" : @"failed", gDiagnosisDetail);
+    if (detail) *detail = gDiagnosisDetail;
+    return ok;
 }

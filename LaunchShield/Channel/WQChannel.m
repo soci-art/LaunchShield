@@ -11,6 +11,7 @@
 #import "WQLaunchServices.h"
 #import "WQAccess.h"
 #import "WQRoute.h"
+#import "WQKernel.h"
 #import "bad_query.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
@@ -123,6 +124,10 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
         wq_set_container_label_resolver(wq_bundle_id_for_container);
         wq_set_container_list_provider(wq_ls_container_paths);
         wq_set_full_scan_ui(LSFullScanConfirm, LSFullScanProgress);
+        // hotd0g 的桥自带日志回调，接到本应用的运行日志里。
+        hd_set_logger(^(NSString *line) {
+            if (line.length) wq_log(@"[hotd0g] %@", line);
+        });
         channel = [WQChannel new];
     });
     return channel;
@@ -170,6 +175,19 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
             _worseProbeError = nil;
             wq_log(@"channel availability: route=worse app_group=%@",
                    ok ? @"available" : @"missing");
+            return ok;
+        }
+        case WQRouteStateHotd0g: {
+            // hotd0g 的唯一凭据就是那次运行时探测：握手通过才算可用。
+            BOOL ok = wq_route_ready();
+            wq_log(@"channel availability: route=hotd0g diagnosed=%@",
+                   ok ? @"passed" : @"pending");
+            return ok;
+        }
+        case WQRouteStateKernel: {
+            BOOL ok = wq_kernel_active();
+            wq_log(@"channel availability: route=kernel active=%@",
+                   ok ? @"yes" : @"not started");
             return ok;
         }
         case WQRouteStateUnset:
@@ -224,6 +242,74 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     _groupContainersLoaded = NO;
 }
 
+- (NSString *)selectedChannelIdentifier
+{
+    return wq_route_channel_identifier(wq_route_selected_channel());
+}
+
+- (NSString *)selectedChannelTitle
+{
+    return wq_route_channel_title(wq_route_selected_channel());
+}
+
+- (void)selectChannelIdentifier:(NSString *)identifier
+{
+    wq_route_select_channel(wq_route_channel_from_identifier(identifier));
+    [self invalidateContainers];
+}
+
+- (BOOL)channelSupported:(NSString *)identifier
+{
+    WQChannel channel = wq_route_channel_from_identifier(identifier);
+    switch (channel) {
+        case WQChannelAuto: return YES;
+        case WQChannelKernel: return wq_kernel_supported();
+        case WQChannelHotd0g: {
+            NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+            if (v.majorVersion < 15) return NO;
+            if (v.majorVersion < 27) return YES;
+            return v.majorVersion == 27 && v.minorVersion <= 3;
+        }
+        case WQChannelBadQuery: {
+            NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+            if (v.majorVersion != 26) return NO;
+            return v.minorVersion < 6 || (v.minorVersion == 6 && v.patchVersion <= 1);
+        }
+        case WQChannelWorseQuery: {
+            NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+            if (v.majorVersion == 26) return v.minorVersion < 7 || (v.minorVersion == 7 && v.patchVersion <= 2);
+            if (v.majorVersion == 27) return v.minorVersion < 3 || (v.minorVersion == 3 && v.patchVersion == 0);
+            return NO;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)runDiagnosis:(NSString **)detail
+{
+    return wq_route_run_diagnosis(detail);
+}
+
+- (BOOL)diagnosisPassed
+{
+    return wq_route_ready();
+}
+
+- (NSString *)diagnosisDetail
+{
+    return wq_route_diagnosis_detail();
+}
+
+- (BOOL)kernelSupported { return wq_kernel_supported(); }
+- (BOOL)kernelActive { return wq_kernel_active(); }
+- (BOOL)kernelRunning { return wq_kernel_running(); }
+- (BOOL)kernelFailed { return wq_kernel_failed(); }
+
+- (BOOL)startKernel
+{
+    return wq_kernel_start();
+}
+
 - (void)resetRoute
 {
     wq_route_reset();
@@ -244,6 +330,10 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
 - (NSString *)groupText
 {
     switch (wq_route_state()) {
+        case WQRouteStateHotd0g:
+            return @"不需要（hotd0g 不需要共享组）";
+        case WQRouteStateKernel:
+            return @"不需要（沙盒已解除）";
         case WQRouteStateBad:
             return @"不需要（bad_query 走系统组）";
         case WQRouteStateWorse:
@@ -302,6 +392,12 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
                     (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion,
                     build[0] ? [NSString stringWithUTF8String:build] : @"未知"];
         }
+        case WQRouteStateHotd0g:
+            return wq_route_diagnosis_detail() ?: @"hotd0g 还没通过可用性诊断：点一下「可用性诊断」跑一次（握手 + 取容器扩展）。签名里 bundle id 必须等于证书的 App ID。";
+        case WQRouteStateKernel:
+            return wq_kernel_running() ? @"kernel 正在启动，等它跑完再诊断。"
+                : (wq_kernel_failed() ? @"上次内核启动失败，重启应用再试。"
+                   : @"kernel 还没启动：点「启动内核」跑一次（1–3 分钟）。");
         case WQRouteStateBad:
             return @"bad_query 在这台设备上没有取得访问权限。请检查系统版本、目标容器路径和系统返回的错误日志。";
         case WQRouteStateWorse: {
@@ -611,6 +707,12 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
 
 - (NSString *)labelForPath:(NSString *)path
 {
+    if (wq_route_is_hotd0g()) {
+        // hotd0g 的授权是一次 XPC 往返，几百个容器逐个读元数据太贵：先查
+        // LaunchServices 的映射（纯内存），只有没映射到的才去申请。
+        NSString *mapped = wq_bundle_id_for_container(path);
+        if (mapped.length) return mapped;
+    }
     NSString *label = wq_container_label(path);
     if (label.length) return label;
     return [self metadataLabelForPath:path];
@@ -653,9 +755,10 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
     wq_load_display_names();
     NSArray<NSString *> *roots = @[@"/private/var/mobile/Containers/Data/Application",
                                    @"/private/var/mobile/Containers/Data/PluginKitPlugin"];
-    if (wq_route_is_bad_query()) {
-        // bad_query grants a folder in one query, so both roots can be
-        // listed directly instead of waiting for a full inode scan.
+    if (wq_route_is_bad_query() || wq_route_is_hotd0g() || wq_kernel_active()) {
+        // bad_query grants a folder in one query, hotd0g grants one path at a
+        // time and the kernel chain has no sandbox left, so in all three cases
+        // both roots can be listed directly instead of waiting for a scan.
         for (NSString *root in roots) {
             for (NSString *name in wq_list(root, NULL) ?: @[]) {
                 if (!name.length || [name hasPrefix:@"."]) continue;

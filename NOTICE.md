@@ -30,11 +30,29 @@ LaunchShield 的跨应用文件通道移植自开源项目 **WQFiles**，并沿�
 WQAccess 的原有安全流程（原地写回保 inode/属主/属性、备份优先、失败回滚、
 `_if_unchanged` 版本校验）没有改动。
 
-## 内核链路（不在本版内）
+## 内核链路（已并入本版）
 
-正式版不包含内核链路代码。iOS 17/18 的内核链路在「内核专用版」
-（本仓库 kernel 分支）里单独维护，其上游署名（YangJiii、FilzaSlop、
-Dopamine 等）见该分支的 NOTICE.md。
+iOS 17/18 的内核链路（`WQKernel.h/.m`、`Channel/kexploit/`）原先只在
+「内核专用版」（kernel 分支）里维护，现在并入预发行版，作为 `kernel`
+通道出现。上游署名（YangJiii、FilzaSlop、Dopamine 等）沿用该分支的
+NOTICE.md，代码原样搬运，没有改动漏洞实现本身。
+
+## hotd0g 通道（iOS 15.0–27.3）
+
+- **hotd0g** — 作者 Simon Münch（lostfnm），<https://github.com/lostfnm/hotd0g>，GPL-3.0。
+  `WQHotd0g.h` / `WQHotd0g.m` 取自该项目经 Drift 精简后的桥接层
+  （<https://github.com/soci-art/Drift>，`Hotd0g/Sources/Hotd0g`），
+  保留 `hd_*` 接口与原始握手、bookmark TOC 遍历、
+  `RebuildWithKey:`、PhotosFileProvider 穿越等实测细节，未改写。
+- 本工程的改动只有两处：文件改名（`WQHotd0g.*`）、日志回调接到 `wq_log`；
+  另外在 `WQAccess` 的授权入口按通道分派，`WQRoute` 里加可用性诊断。
+
+## 通道选择与可用性诊断
+
+`WQRoute` 现在同时承载四条通道（bad_query / worse_query / hotd0g / kernel）
+和一个用户可选的选择项。每个通道都必须先通过 `wq_route_run_diagnosis`
+才算就绪：界面上「通道就绪」只认这次诊断的结论，诊断没过之前除
+「检测更新」和「日志」外的功能都不可用。
 
 ## bad_query 路线（iOS 26.0–26.6.1）
 

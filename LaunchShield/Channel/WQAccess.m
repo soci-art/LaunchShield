@@ -13,6 +13,8 @@
 //
 
 #import "WQAccess.h"
+#import "WQHotd0g.h"
+#import "WQKernel.h"
 #import "WQScanJournal.h"
 #import "WQCore.h"
 #import "WQAccessSafety.h"
@@ -841,12 +843,27 @@ static NSMutableArray<NSString *> *gGrantOrder;   // oldest first
 // granted again when they are next used.
 static const NSUInteger kMaxGrants = 192;
 
+// Handles the hotd0g channel produced are released through the bridge, not by
+// sandbox_extension_release: keep them in their own set so a channel change
+// mid-process cannot free them the wrong way.
+static NSMutableSet<NSNumber *> *gHotd0gHandles;
+
 static void wq_release_handle(int64_t handle)
 {
+    if (handle < 0) return;
+    if (gHotd0gHandles) {
+        NSNumber *boxed = @(handle);
+        BOOL hot = NO;
+        @synchronized (gHotd0gHandles) {
+            hot = [gHotd0gHandles containsObject:boxed];
+            if (hot) [gHotd0gHandles removeObject:boxed];
+        }
+        if (hot) { hd_release(handle); return; }
+    }
     typedef int (*ext_release_fn)(int64_t);
     static ext_release_fn release;
     if (!release) release = (ext_release_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_release");
-    if (release && handle >= 0) release(handle);
+    if (release) release(handle);
 }
 static NSRecursiveLock *gGrantLock;
 
@@ -890,6 +907,50 @@ BOOL wq_grant(NSString *path)
         [gGrants removeObjectForKey:oldest];
         [gGrantOrder removeObjectAtIndex:0];
     }
+    if (!gHotd0gHandles) {
+        @synchronized (NSNull.null) {
+            if (!gHotd0gHandles) gHotd0gHandles = [NSMutableSet new];
+        }
+    }
+
+    // The kernel chain removes the sandbox outright: there is no extension to
+    // issue, and a token would only add a handle the system has to track.
+    if (wq_route_is_kernel()) {
+        if (!wq_kernel_active()) {
+            wq_log(@"grant: kernel channel picked but the chain is not up yet (%@)", key);
+            [gGrantLock unlock];
+            return NO;
+        }
+        if (!wq_grant_opens(key)) {
+            wq_log(@"grant: kernel chain is up but %@ still does not open", key);
+            [gGrantLock unlock];
+            return NO;
+        }
+        gGrants[key] = @(0);
+        [gGrantOrder addObject:key];
+        [gGrantLock unlock];
+        return YES;
+    }
+
+    // hotd0g: the VoiceShortcuts daemon resolves a forged bookmark and hands
+    // back a real sandbox extension for the path.
+    if (wq_route_is_hotd0g()) {
+        NSDictionary<NSString *, id> *grant = hd_grant(key);
+        int64_t hotHandle = [grant[@"handle"] respondsToSelector:@selector(longLongValue)]
+            ? [grant[@"handle"] longLongValue] : -1;
+        if (![grant[@"ok"] boolValue] || hotHandle < 0) {
+            NSString *reason = [grant[@"error"] isKindOfClass:NSString.class] ? grant[@"error"] : @"unknown";
+            wq_log(@"grant: hotd0g failed for %@ (%@)", key, reason);
+            [gGrantLock unlock];
+            return NO;
+        }
+        @synchronized (gHotd0gHandles) { [gHotd0gHandles addObject:@(hotHandle)]; }
+        gGrants[key] = @(hotHandle);
+        [gGrantOrder addObject:key];
+        [gGrantLock unlock];
+        return YES;
+    }
+
     struct stat st;
     BOOL badQuery = wq_route_is_bad_query();
     if (!badQuery && lstat(key.fileSystemRepresentation, &st) != 0) {

@@ -47,6 +47,7 @@ struct ContentView: View {
                         tutorialEntry
                             .disabled(state.editionMismatch || state.forceLocked)
                             .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                        channelCard
                         if state.editionMismatch {
                             mismatchCard
                         } else if state.forceLocked {
@@ -55,35 +56,35 @@ struct ContentView: View {
                             heroCard
                         }
                         targetCard
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         fastModeToggle
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         fullScanCards
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         flowSection
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         sourceSection
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         if !state.templateTargets.isEmpty {
                             templateSection
-                                .disabled(state.editionMismatch || state.forceLocked)
-                                .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                                .disabled(state.featureLocked)
+                                .opacity(state.featureLocked ? 0.45 : 1)
                         }
                         recipesSection
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         logSection
                             .disabled(state.editionMismatch || state.forceLocked)
                             .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
                         updateSection
                         footer
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
@@ -388,9 +389,9 @@ struct ContentView: View {
 
     private var pillText: String {
         if state.editionMismatch { return "版本不对应" }
-        if state.channelChecking { return "正在检测通道" }
-        if state.channelReady { return "通道就绪" }
-        return "通道不可用"
+        if state.channelChecking { return "正在诊断通道" }
+        // 通道就绪只认可用性诊断：没跑过、没通过都显示尚未就绪。
+        return state.channelReady ? "通道就绪" : "通道尚未就绪"
     }
 
     // MARK: - Edition mismatch (iOS 17/18 on the formal edition)
@@ -649,6 +650,119 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+
+    // MARK: - 访问通道
+
+    /// 通道选择 + 可用性诊断（Grace 2026-12-12 定）：就绪之前，主页除了
+    /// 「检测更新」和「日志」之外都置灰；就绪只认「可用性诊断」的结论。
+    private var channelCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.accentCyan)
+                Text("访问通道")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.primaryText)
+                Spacer()
+                Text(state.channelReady ? "已就绪" : "未就绪")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(state.channelReady ? Color.green : Color.orange)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background((state.channelReady ? Color.green : Color.orange).opacity(0.12), in: Capsule())
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], spacing: 8) {
+                ForEach(state.channelOptions) { option in
+                    Button {
+                        state.selectChannel(option.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(option.title)
+                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(option.id == state.channelChoice ? Color.appBackground : Color.primaryText)
+                            Text(option.id == state.channelChoice ? "当前选择" : (option.supported ? "可切换" : "本机不支持"))
+                                .font(.system(size: 10))
+                                .foregroundStyle(option.id == state.channelChoice
+                                                 ? Color.appBackground.opacity(0.75)
+                                                 : Color.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(option.id == state.channelChoice
+                                    ? Color.primaryText
+                                    : Color.primaryText.opacity(option.supported ? 0.06 : 0.03),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let text = state.diagnosisText {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: state.channelReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(state.channelReady ? Color.green : Color.orange)
+                    Text(text)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    state.runChannelDiagnosis()
+                } label: {
+                    HStack(spacing: 6) {
+                        if state.diagnosing {
+                            ProgressView().controlSize(.mini).tint(Color.accentCyan)
+                        } else {
+                            Image(systemName: "stethoscope")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(state.diagnosing ? "诊断中…" : "可用性诊断")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.accentCyan)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.accentWash.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(state.diagnosing)
+
+                if state.channelChoice == "kernel" || state.channelChoice == "auto" {
+                    if state.channel.kernelSupported && !state.channel.kernelActive {
+                        Button {
+                            state.startKernelChannel()
+                        } label: {
+                            Text(state.channel.kernelRunning ? "内核启动中…" : "启动内核")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.appBackground)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color.primaryText, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.channel.kernelRunning)
+                    }
+                }
+                Spacer()
+            }
+
+            Text(state.channelReady
+                 ? "通道已就绪；换通道或重装后要重新诊断一次才会解锁下面的功能。"
+                 : "通道没就绪之前，除了「检测更新」和「日志」，下面所有功能都不能用。")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondaryText.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .panel(radius: 16)
+    }
 
     // MARK: - Full scan (iOS 26 fallback)
 

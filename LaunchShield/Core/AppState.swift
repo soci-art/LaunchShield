@@ -215,13 +215,50 @@ final class AppState: ObservableObject {
     /// 通道就绪改成异步探明：冷启动先出界面，不再被通道发现堵住首帧。
     @Published private(set) var channelReady = false
     @Published private(set) var channelChecking = true
+
+    // MARK: - 通道（bad_query / worse_query / hotd0g / kernel）
+
+    /// 用户选中的通道标识；"auto" 表示跟随签名自动挑。
+    @Published private(set) var channelChoice = "auto"
+    /// 可用性诊断的结论：通过或失败都会有一句话说明。
+    @Published private(set) var diagnosisText: String?
+    @Published private(set) var diagnosing = false
+    /// 诊断单飞：一次只跑一份。
+    private var diagnosisInFlight = false
+
+    /// 通道没就绪之前，除了「检测更新」和「日志」，其它功能一律置灰。
+    var featureLocked: Bool { editionMismatch || forceLocked || !channelReady }
+
+    /// 通道面板用的四条（含自动）。supported 只表示版本/设备层面存在，
+    /// 不等于可用——可用要跑诊断。
+    struct ChannelOption: Identifiable {
+        let id: String
+        let title: String
+        let supported: Bool
+    }
+
+    var channelOptions: [ChannelOption] {
+        ["auto", "bad_query", "worse_query", "hotd0g", "kernel"].map {
+            ChannelOption(id: $0, title: AppState.channelTitle($0), supported: channel.channelSupported($0))
+        }
+    }
+
+    static func channelTitle(_ identifier: String) -> String {
+        switch identifier {
+        case "bad_query": return "bad_query"
+        case "worse_query": return "worse_query"
+        case "hotd0g": return "hotd0g"
+        case "kernel": return "kernel"
+        default: return "自动"
+        }
+    }
     /// 自动识别的签名方式："cert" / "free" / "livecontainer"。
     @Published private(set) var signMethod: String? = nil
-    /// 版本与系统不对应：正式版装在 iOS 17/18 上——那是内核专用版的
-    /// 地盘。界面除「应用更新」外全部置灰，另有弹窗指路。
+    /// 内核版已经并进同一条构建：iOS 17/18 走 kernel 通道，不再有
+    /// 「版本不对应」这回事。这个开关保留着，是为了让界面里那些
+    /// 置灰判断还能共用同一个入口。
     var editionMismatch: Bool {
-        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        return major == 17 || major == 18
+        false
     }
     /// 预发行强制更新锁（Grace 2026-11-30 定，只对预发行通道生效）：
     /// 打开和每次回前台都要先联网确认版本——查到新版锁全功能、
@@ -826,31 +863,80 @@ final class AppState: ObservableObject {
     /// 通道发现放到后台：界面先出来，就绪后再补上容器、配方复查和启动补扫。
     /// 签名方式由底层读取签名配置自动识别。
     func recheckChannel() {
+        runChannelDiagnosis()
+    }
+
+    /// 选一条通道：存下来、清掉旧结论，然后立刻跑一次诊断。
+    func selectChannel(_ identifier: String) {
+        guard identifier != channelChoice else { return }
+        channel.selectChannel(identifier)
+        channelChoice = identifier
+        channelReady = false
+        diagnosisText = nil
+        log("通道切换为「\(AppState.channelTitle(identifier))」，开始可用性诊断", .notice)
+        runChannelDiagnosis()
+    }
+
+    /// 跑一次可用性诊断。通道就绪只认这个结论——之前那种“签名看着对就算好”
+    /// 的判断不再直接放行。
+    func runChannelDiagnosis() {
+        guard !diagnosisInFlight else { return }
+        diagnosisInFlight = true
+        diagnosing = true
+        channelChecking = true
         work.async {
             let detectedMethod = self.channel.signMethod
-            let ok = self.channel.isAvailable
+            let choice = self.channel.selectedChannel
+            let result = self.channel.runDiagnosis()
             let route = self.channel.routeDetail
             let group = self.channel.groupText
             DispatchQueue.main.async {
-                self.signMethod = detectedMethod
-                self.channelReady = ok
+                self.diagnosisInFlight = false
+                self.diagnosing = false
                 self.channelChecking = false
+                self.signMethod = detectedMethod
+                self.channelChoice = choice
+                self.diagnosisText = result.detail
+                self.channelReady = result.passed
                 self.log("访问路线：\(route)", .info)
-                if ok {
+                if result.passed {
                     self.log("文件通道就绪（\(self.channel.routeName)），\(group)", .success)
                 } else {
-                    self.log(self.channel.unavailableReason, .warning)
+                    self.log("通道「\(AppState.channelTitle(choice))」未就绪：\(result.detail)", .warning)
                 }
-                guard ok else { return }
+                guard result.passed else { return }
                 self.refreshTargetPath()
                 if self.forceLocked {
-                    // 预发行强制更新锁：版本没确认放行之前，启动补扫
-                    // 和守护复查都先停着，放行时在版本确认那边补跑。
                     self.startupWorkDeferred = true
                     self.log("版本还没确认是最新版，启动补扫和守护复查先暂停。", .info)
                 } else {
                     self.runStartupWork()
                 }
+            }
+        }
+    }
+
+    /// kernel 通道：启动内核链（1–3 分钟），跑完再诊断一次。
+    func startKernelChannel() {
+        guard channel.kernelSupported else {
+            alertText = "kernel 通道只支持 iOS 17.0–18.7.1，这台设备用不了。"
+            return
+        }
+        guard !channel.kernelRunning else {
+            alertText = "内核正在启动中，等它跑完再看结果。"
+            return
+        }
+        isBusy = true
+        busyText = "正在启动内核，可能要 1–3 分钟…"
+        log("kernel：开始启动内核链", .notice)
+        work.async {
+            let ok = self.channel.startKernel()
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.busyText = ""
+                self.log(ok ? "kernel：内核链已生效" : "kernel：内核链启动失败",
+                         ok ? .success : .warning)
+                self.runChannelDiagnosis()
             }
         }
     }
