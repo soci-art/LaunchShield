@@ -20,11 +20,6 @@
 #import <time.h>
 #import <math.h>
 
-// The kernel edition's WQAccess carries a CrashReporter reader for the panic
-// summary lines. This edition does not, so the symbol is a weak import: the
-// summary is skipped when it is absent instead of failing to link.
-extern NSString *wq_recent_panic_summary(void) __attribute__((weak_import));
-
 static NSLock *gKernelLock;
 static BOOL gKernelActive;
 // YES once control's icmp6filt points at a legal buffer again (see
@@ -139,7 +134,7 @@ void wq_kernel_log_recent_panics(void)
     // nothing until the escape has happened; the post-escape call is the one
     // that actually reports the reports.
     if (!wq_kernel_active()) return;
-    NSString *summary = wq_recent_panic_summary ? wq_recent_panic_summary() : nil;
+    NSString *summary = wq_recent_panic_summary();
     if (!summary.length) {
         // The route is up, so an empty answer really means "no report on
         // disk". Say it once per process.

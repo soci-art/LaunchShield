@@ -18,6 +18,10 @@ void wq_log(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 // 把它们的诊断输出同时写进应用日志（控制台输出照旧）。声明必须放在这里，
 // 那五个文件都 include 本头。
 int wq_kernel_printf(const char *format, ...) __attribute__((format(printf, 1, 2)));
+// Recent kernel-panic reports on this device, newest first, one line each;
+// nil when there are none. Needs the sandbox gone to read the report folders,
+// so it only answers once the kernel channel is up.
+NSString *_Nullable wq_recent_panic_summary(void);
 NSString *wq_log_text(void);
 
 // Detects signing mode from the app's embedded provisioning profile.

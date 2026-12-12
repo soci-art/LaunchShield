@@ -41,6 +41,7 @@
 #include <os/proc.h>
 #endif
 #import <stdio.h>
+#include <time.h>
 #import <stdlib.h>
 #import <stdarg.h>
 #import <xpc/xpc.h>
@@ -340,6 +341,88 @@ int wq_kernel_printf(const char *format, ...)
 
     va_end(args);
     return consoleResult;
+}
+
+// MARK: - kernel panic reports
+//
+// A kernel-channel attempt that panics leaves nothing in this app's log: the
+// previous session just stops mid-line. CrashReporter has the report from the
+// next boot on, so read it there. Only meaningful after the escape, when the
+// report folders are inside the process's reach.
+
+static NSArray<NSString *> *wq_panic_report_dirs(void)
+{
+    return @[ @"/private/var/mobile/Library/Logs/CrashReporter",
+              @"/private/var/mobile/Library/Logs/CrashReporter/DiagnosticLogs",
+              @"/private/var/mobile/Library/Logs/CrashReporter/Retired",
+              @"/private/var/logs/CrashReporter" ];
+}
+
+static NSArray<NSDictionary<id, id> *> *wq_recent_panic_reports(NSUInteger limit)
+{
+    NSMutableArray<NSDictionary<id, id> *> *found = [NSMutableArray new];
+    time_t now = time(NULL);
+    for (NSString *dir in wq_panic_report_dirs()) {
+        for (NSString *name in wq_list(dir, NULL) ?: @[]) {
+            NSString *lower = name.lowercaseString;
+            if (![lower containsString:@"panic"]) continue;
+            if (!([lower hasSuffix:@".ips"] || [lower hasSuffix:@".panic"] ||
+                  [lower containsString:@"panic-full"] || [lower containsString:@"panic-base"])) continue;
+            NSString *path = [dir stringByAppendingPathComponent:name];
+            struct stat st;
+            if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            // A report from months ago says nothing about this week's reboots.
+            if (now > 0 && st.st_mtime > 0 && now - st.st_mtime > 14 * 24 * 3600) continue;
+            [found addObject:@{ @"path": path, @"time": @(st.st_mtime) }];
+        }
+    }
+    [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"time"] compare:a[@"time"]];
+    }];
+    // One report per reboot is the normal case; this run's panic is usually the
+    // newest, but exit-time panics can be older than a later scan panic, so
+    // report a few.
+    if (found.count > limit) return [found subarrayWithRange:NSMakeRange(0, limit)];
+    return found;
+}
+
+// The fault itself: .ips files carry "panicString", older .panic files start
+// with a readable header.
+static NSString *wq_panic_fault_line(NSString *path)
+{
+    NSData *data = wq_read(path, 512 * 1024, NULL);
+    if (!data.length) return @"(could not be read)";
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!text.length) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+    if (!text.length) return @"(not text)";
+    NSUInteger from = 0;
+    NSRange panicRange = [text rangeOfString:@"panicString"];
+    if (panicRange.location != NSNotFound) from = panicRange.location;
+    NSUInteger limit = MIN(text.length - from, (NSUInteger)600);
+    NSString *snippet = [text substringWithRange:NSMakeRange(from, limit)];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\\n" withString:@" | "];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\n" withString:@" | "];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\\t" withString:@" "];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    return [snippet stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
+
+NSString *wq_recent_panic_summary(void)
+{
+    NSArray<NSDictionary<id, id> *> *reports = wq_recent_panic_reports(6);
+    if (!reports.count) return nil;
+    NSMutableArray<NSString *> *parts = [NSMutableArray new];
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"MM-dd HH:mm:ss";
+    for (NSDictionary *report in reports) {
+        NSString *path = report[@"path"];
+        NSDate *when = [NSDate dateWithTimeIntervalSince1970:[report[@"time"] doubleValue]];
+        [parts addObject:[NSString stringWithFormat:@"%@ (%@): %@",
+                          path.lastPathComponent,
+                          [formatter stringFromDate:when] ?: @"?",
+                          wq_panic_fault_line(path)]];
+    }
+    return [parts componentsJoinedByString:@"\n"];
 }
 
 NSString *wq_log_text(void)
