@@ -12,6 +12,7 @@
 #import "WQAccess.h"
 #import "WQRoute.h"
 #import "WQKernel.h"
+#import "WQHotd0g.h"
 #import "bad_query.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
@@ -242,26 +243,26 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     _groupContainersLoaded = NO;
 }
 
-- (NSString *)selectedChannelIdentifier
+- (NSString *)chosenIdentifier
 {
     return wq_route_channel_identifier(wq_route_selected_channel());
 }
 
-- (NSString *)selectedChannelTitle
+- (NSString *)chosenTitle
 {
     return wq_route_channel_title(wq_route_selected_channel());
 }
 
-- (void)selectChannelIdentifier:(NSString *)identifier
+- (void)chooseIdentifier:(NSString *)identifier
 {
     wq_route_select_channel(wq_route_channel_from_identifier(identifier));
     [self invalidateContainers];
 }
 
-- (BOOL)channelSupported:(NSString *)identifier
+- (BOOL)supportsIdentifier:(NSString *)identifier
 {
-    WQChannel channel = wq_route_channel_from_identifier(identifier);
-    switch (channel) {
+    WQChannelKind kind = wq_route_channel_from_identifier(identifier);
+    switch (kind) {
         case WQChannelAuto: return YES;
         case WQChannelKernel: return wq_kernel_supported();
         case WQChannelHotd0g: {
@@ -285,17 +286,17 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     return NO;
 }
 
-- (BOOL)runDiagnosis:(NSString **)detail
+- (BOOL)probeAvailability:(NSString **)detail
 {
     return wq_route_run_diagnosis(detail);
 }
 
-- (BOOL)diagnosisPassed
+- (BOOL)availabilityPassed
 {
     return wq_route_ready();
 }
 
-- (NSString *)diagnosisDetail
+- (NSString *)availabilityDetail
 {
     return wq_route_diagnosis_detail();
 }

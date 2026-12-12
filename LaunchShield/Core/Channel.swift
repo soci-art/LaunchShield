@@ -63,29 +63,29 @@ final class Channel {
     // MARK: - 通道选择与可用性诊断
 
     /// 用户选的通道标识："auto" / "bad_query" / "worse_query" / "hotd0g" / "kernel"。
-    var selectedChannel: String { raw.selectedChannelIdentifier }
-    var selectedChannelTitle: String { raw.selectedChannelTitle }
+    var selectedChannel: String { raw.chosenIdentifier }
+    var selectedChannelTitle: String { raw.chosenTitle }
 
     /// 存下选择；底层会清掉路线与诊断缓存，随后必须再跑一次诊断。
     func selectChannel(_ identifier: String) {
-        raw.selectIdentifier(identifier)
+        raw.chooseIdentifier(identifier)
     }
 
     /// 这条通道在当前系统/设备上是否存在（只用来标灰）。
     func channelSupported(_ identifier: String) -> Bool {
-        raw.channelSupported(identifier)
+        raw.supportsIdentifier(identifier)
     }
 
     /// 真跑一次可用性诊断，返回 (是否通过, 说明)。
     func runDiagnosis() -> (passed: Bool, detail: String) {
         var detail: NSString?
-        let passed = raw.runDiagnosis(&detail)
-        let text = (detail as String?) ?? raw.diagnosisDetail ?? (passed ? "可用" : "不可用")
+        let passed = raw.probeAvailability(&detail)
+        let text = (detail as String?) ?? raw.availabilityDetail ?? (passed ? "可用" : "不可用")
         return (passed, text)
     }
 
-    var diagnosisPassed: Bool { raw.diagnosisPassed }
-    var diagnosisDetail: String? { raw.diagnosisDetail }
+    var diagnosisPassed: Bool { raw.availabilityPassed }
+    var diagnosisDetail: String? { raw.availabilityDetail }
 
     // MARK: - kernel 通道
 

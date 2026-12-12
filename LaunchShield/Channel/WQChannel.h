@@ -81,17 +81,17 @@ NS_ASSUME_NONNULL_BEGIN
 #pragma mark - 通道选择与可用性诊断
 
 /// 用户选的通道："auto" / "bad_query" / "worse_query" / "hotd0g" / "kernel"。
-@property (nonatomic, readonly, copy) NSString *selectedChannelIdentifier;
-@property (nonatomic, readonly, copy) NSString *selectedChannelTitle;
-/// 存下选择并清掉已缓存的路线和诊断结论；随后调用 runDiagnosis: 才算就绪。
-- (void)selectChannelIdentifier:(NSString *)identifier;
+@property (nonatomic, readonly, copy) NSString *chosenIdentifier;
+@property (nonatomic, readonly, copy) NSString *chosenTitle;
+/// 存下选择并清掉已缓存的路线和诊断结论；随后调用 probeAvailability: 才算就绪。
+- (void)chooseIdentifier:(NSString *)identifier;
 /// 这条通道在当前系统/设备上是否存在（用来标灰，不是可用性结论）。
-- (BOOL)channelSupported:(NSString *)identifier;
+- (BOOL)supportsIdentifier:(NSString *)identifier;
 
 /// 真跑一次可用性诊断并缓存结论。同步执行，调用方放到后台线程。
-- (BOOL)runDiagnosis:(NSString *_Nullable *_Nullable)detail;
-@property (nonatomic, readonly) BOOL diagnosisPassed;
-@property (nonatomic, readonly, copy, nullable) NSString *diagnosisDetail;
+- (BOOL)probeAvailability:(NSString *_Nullable *_Nullable)detail;
+@property (nonatomic, readonly) BOOL availabilityPassed;
+@property (nonatomic, readonly, copy, nullable) NSString *availabilityDetail;
 
 #pragma mark - kernel
 

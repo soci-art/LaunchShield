@@ -117,21 +117,21 @@ static NSArray<NSString *> *wq_route_channel_identifiers(void)
     return @[@"auto", @"bad_query", @"worse_query", @"hotd0g", @"kernel"];
 }
 
-NSString *wq_route_channel_identifier(WQChannel channel)
+NSString *wq_route_channel_identifier(WQChannelKind channel)
 {
     NSArray<NSString *> *identifiers = wq_route_channel_identifiers();
     NSInteger index = (NSInteger)channel;
     return (index >= 0 && index < (NSInteger)identifiers.count) ? identifiers[index] : identifiers[0];
 }
 
-WQChannel wq_route_channel_from_identifier(NSString *identifier)
+WQChannelKind wq_route_channel_from_identifier(NSString *identifier)
 {
     NSArray<NSString *> *identifiers = wq_route_channel_identifiers();
     NSUInteger index = [identifiers indexOfObject:identifier.lowercaseString];
-    return index == NSNotFound ? WQChannelAuto : (WQChannel)index;
+    return index == NSNotFound ? WQChannelAuto : (WQChannelKind)index;
 }
 
-NSString *wq_route_channel_title(WQChannel channel)
+NSString *wq_route_channel_title(WQChannelKind channel)
 {
     switch (channel) {
         case WQChannelBadQuery: return @"bad_query";
@@ -143,13 +143,13 @@ NSString *wq_route_channel_title(WQChannel channel)
     return @"自动";
 }
 
-WQChannel wq_route_selected_channel(void)
+WQChannelKind wq_route_selected_channel(void)
 {
     NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:kWQChannelKey];
     return stored.length ? wq_route_channel_from_identifier(stored) : WQChannelAuto;
 }
 
-void wq_route_select_channel(WQChannel channel)
+void wq_route_select_channel(WQChannelKind channel)
 {
     [NSUserDefaults.standardUserDefaults setObject:wq_route_channel_identifier(channel)
                                            forKey:kWQChannelKey];
@@ -160,7 +160,7 @@ void wq_route_select_channel(WQChannel channel)
 
 #pragma mark - route computation
 
-static WQRouteState wq_route_compute_for(WQChannel channel)
+static WQRouteState wq_route_compute_for(WQChannelKind channel)
 {
     switch (channel) {
         case WQChannelKernel:
@@ -416,7 +416,7 @@ static BOOL wq_route_diagnose_kernel(NSString **detail)
 
 BOOL wq_route_run_diagnosis(NSString **detail)
 {
-    WQChannel channel = wq_route_selected_channel();
+    WQChannelKind channel = wq_route_selected_channel();
     WQRouteState state = wq_route_state();
     NSString *message = nil;
     BOOL ok = NO;

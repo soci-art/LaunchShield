@@ -19,7 +19,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// The channel the user can choose from the channel card.
-typedef NS_ENUM(NSInteger, WQChannel) {
+typedef NS_ENUM(NSInteger, WQChannelKind) {
     /// Pick whatever works: kernel, then worse_query, then hotd0g.
     WQChannelAuto = 0,
     WQChannelBadQuery,
@@ -57,18 +57,18 @@ typedef NS_ENUM(NSInteger, WQChannelDiagnosis) {
 NSString *wq_route_sign_method(void);
 
 /// Channel the user picked (persisted). Defaults to WQChannelAuto.
-WQChannel wq_route_selected_channel(void);
+WQChannelKind wq_route_selected_channel(void);
 
 /// Store a new choice, drop the cached route and the cached diagnosis, and
 /// let the next query recompute everything. The caller then runs the
 /// availability diagnosis before treating the channel as ready.
-void wq_route_select_channel(WQChannel channel);
+void wq_route_select_channel(WQChannelKind channel);
 
 /// Channel <-> stable identifier ("bad_query", "worse_query", "hotd0g",
 /// "kernel", "auto") and a short Chinese title for the UI.
-NSString *wq_route_channel_identifier(WQChannel channel);
-NSString *wq_route_channel_title(WQChannel channel);
-WQChannel wq_route_channel_from_identifier(NSString *identifier);
+NSString *wq_route_channel_identifier(WQChannelKind channel);
+NSString *wq_route_channel_title(WQChannelKind channel);
+WQChannelKind wq_route_channel_from_identifier(NSString *identifier);
 
 /// Current route for the selected channel. Resolved once, then cached until
 /// wq_route_select_channel() or wq_route_reset().
