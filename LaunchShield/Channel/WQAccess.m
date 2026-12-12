@@ -1011,6 +1011,104 @@ static BOOL wq_grant_opens(NSString *path)
     return errno != EPERM;
 }
 
+#pragma mark - Stored tokens
+
+// A sandbox extension this process holds can be re-issued as a string token
+// (`sandbox_extension_issue_file`) and consumed again in a later launch.
+//
+// Why this matters more than it looks: every grant the escape produces dies
+// with the process that consumed it. `siriactionsd` is started on demand and on
+// some builds it comes up and dies immediately, so a daemon that stops
+// answering takes every container the app could already read with it — the
+// browser goes from working to "not permitted" with nothing changed on disk.
+// Storing the token keeps the already-granted half working across a relaunch;
+// it cannot grant a path that was never granted (issue only re-issues what the
+// caller holds), so the escape itself is still required.
+
+static NSString *const kWQStoredTokensKey = @"LaunchShield.storedTokens";
+static const NSUInteger kWQStoredTokenLimit = 48;
+
+static NSArray<NSDictionary *> *wq_token_entries(void)
+{
+    NSArray *raw = [[NSUserDefaults standardUserDefaults] arrayForKey:kWQStoredTokensKey];
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    for (id item in raw) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        id path = item[@"path"];
+        id token = item[@"token"];
+        if ([path isKindOfClass:NSString.class] && [token isKindOfClass:NSString.class]) {
+            [entries addObject:item];
+        }
+    }
+    return entries;
+}
+
+static void wq_token_forget(NSString *path)
+{
+    NSMutableArray<NSDictionary *> *entries = [wq_token_entries() mutableCopy];
+    [entries filterUsingPredicate:[NSPredicate predicateWithFormat:@"path != %@", path]];
+    [[NSUserDefaults standardUserDefaults] setObject:entries forKey:kWQStoredTokensKey];
+}
+
+/// Re-issue what this process currently holds for `path`. Call only after a
+/// successful grant: the extension has to be live for the issue to mean
+/// anything, and a failure here is not an error anywhere.
+static void wq_token_store(NSString *path)
+{
+    typedef char *(*ext_issue_fn)(const char *, const char *, uint32_t);
+    static ext_issue_fn issue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        issue = (ext_issue_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
+    });
+    if (!issue) return;
+    char *issued = issue("com.apple.app-sandbox.read-write", path.fileSystemRepresentation, 0);
+    if (!issued) return;
+    NSString *token = [NSString stringWithUTF8String:issued];
+    free(issued);
+    if (!token.length) return;
+
+    NSMutableArray<NSDictionary *> *entries = [wq_token_entries() mutableCopy];
+    [entries filterUsingPredicate:[NSPredicate predicateWithFormat:@"path != %@", path]];
+    [entries addObject:@{ @"path": path, @"token": token }];
+    while (entries.count > kWQStoredTokenLimit) [entries removeObjectAtIndex:0];
+    [[NSUserDefaults standardUserDefaults] setObject:entries forKey:kWQStoredTokensKey];
+}
+
+/// Consume a stored token for `path`; -1 when there is none or it no longer
+/// works, in which case the dead entry is dropped.
+static int64_t wq_token_consume(NSString *path)
+{
+    NSString *token = nil;
+    for (NSDictionary *entry in wq_token_entries()) {
+        if ([entry[@"path"] isEqualToString:path]) token = entry[@"token"];
+    }
+    if (!token.length) return -1;
+    static ext_consume_fn consume;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        consume = (ext_consume_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+    });
+    if (!consume) return -1;
+    int64_t handle = consume(token.UTF8String);
+    if (handle < 0) {
+        wq_token_forget(path);
+        return -1;
+    }
+    return handle;
+}
+
+NSUInteger wq_stored_token_count(void)
+{
+    return wq_token_entries().count;
+}
+
+void wq_forget_stored_tokens(void)
+{
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kWQStoredTokensKey];
+}
+
 BOOL wq_grant(NSString *path)
 {
     static dispatch_once_t once;
@@ -1059,6 +1157,23 @@ BOOL wq_grant(NSString *path)
         return YES;
     }
 
+    // A stored token is tried before any backend: it costs one syscall, it
+    // never touches launchd, and it keeps working when the daemon that issued
+    // it does not.
+    {
+        int64_t stored = wq_token_consume(key);
+        if (stored > 0) {
+            if (wq_grant_opens(key)) {
+                gGrants[key] = @(stored);
+                [gGrantOrder addObject:key];
+                wq_log(@"grant: %@ from a stored token (handle %lld)", key, (long long)stored);
+                [gGrantLock unlock];
+                return YES;
+            }
+            wq_release_handle(stored);
+        }
+    }
+
     // hotd0g: the VoiceShortcuts daemon resolves a forged bookmark and hands
     // back a real sandbox extension for the path.
     if (wq_route_is_hotd0g()) {
@@ -1084,6 +1199,8 @@ BOOL wq_grant(NSString *path)
         @synchronized (gHotd0gHandles) { [gHotd0gHandles addObject:@(hotHandle)]; }
         gGrants[key] = @(hotHandle);
         [gGrantOrder addObject:key];
+        // Store what the daemon just granted while this process still holds it.
+        wq_token_store(key);
         [gGrantLock unlock];
         return YES;
     }
@@ -1154,6 +1271,7 @@ BOOL wq_grant(NSString *path)
     if (handle >= 0) {  // failures are retried next time
         gGrants[key] = @(handle);
         [gGrantOrder addObject:key];
+        wq_token_store(key);
     }
     if (handle < 0) wq_log(@"grant: failed for %@ (grant=%lld)", key, handle);
     [gGrantLock unlock];

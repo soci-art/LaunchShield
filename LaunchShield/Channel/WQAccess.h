@@ -157,6 +157,12 @@ int wq_clone_from_file(NSString *path, NSString *source,
 // Drops every cached sandbox extension handle, so a suspended process does not
 // hold system resources (0xDEAD10CC).
 void wq_release_grants(void);
+// Sandbox extensions kept as string tokens, so a path granted once stays
+// granted after a relaunch even when the daemon that issued it stops answering.
+// The escape is still required for a path that was never granted: issuing only
+// re-issues what this process already holds.
+NSUInteger wq_stored_token_count(void);
+void wq_forget_stored_tokens(void);
 // 当前还持有多少个沙盒扩展句柄（崩溃排查用）。
 NSUInteger wq_grant_count(void);
 
