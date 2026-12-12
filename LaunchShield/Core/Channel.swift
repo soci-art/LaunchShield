@@ -68,7 +68,7 @@ final class Channel {
 
     /// 存下选择；底层会清掉路线与诊断缓存，随后必须再跑一次诊断。
     func selectChannel(_ identifier: String) {
-        raw.selectChannelIdentifier(identifier)
+        raw.selectIdentifier(identifier)
     }
 
     /// 这条通道在当前系统/设备上是否存在（只用来标灰）。
