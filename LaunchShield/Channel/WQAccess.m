@@ -13,6 +13,8 @@
 //
 
 #import "WQAccess.h"
+#import "WQHotd0g.h"
+#import "WQKernel.h"
 #import "WQScanJournal.h"
 #import "WQCore.h"
 #import "WQAccessSafety.h"
@@ -39,6 +41,7 @@
 #include <os/proc.h>
 #endif
 #import <stdio.h>
+#include <time.h>
 #import <stdlib.h>
 #import <stdarg.h>
 #import <xpc/xpc.h>
@@ -294,6 +297,132 @@ void wq_log(NSString *format, ...)
         wq_log_persist_line(timedLine);
     }
     [gLogLock unlock];
+}
+
+// printf-compatible bridge for the kernel channel's C sources. They redefine
+// printf to this so every diagnostic line lands in the app log as well; the
+// console output is preserved unchanged (a kernel panic is read off the
+// console, not the log file).
+int wq_kernel_printf(const char *format, ...)
+{
+    if (!format) return -1;
+
+    va_list args;
+    va_start(args, format);
+
+    va_list consoleArgs;
+    va_copy(consoleArgs, args);
+    int consoleResult = vfprintf(stdout, format, consoleArgs);
+    va_end(consoleArgs);
+    fflush(stdout);
+
+    va_list lengthArgs;
+    va_copy(lengthArgs, args);
+    int length = vsnprintf(NULL, 0, format, lengthArgs);
+    va_end(lengthArgs);
+
+    if (length >= 0) {
+        char *buffer = malloc((size_t)length + 1);
+        if (buffer) {
+            va_list renderArgs;
+            va_copy(renderArgs, args);
+            vsnprintf(buffer, (size_t)length + 1, format, renderArgs);
+            va_end(renderArgs);
+            NSString *message = [[NSString alloc] initWithBytes:buffer
+                                                         length:(NSUInteger)length
+                                                       encoding:NSUTF8StringEncoding];
+            if (message.length) wq_log(@"%@", message);
+            else wq_log(@"<kernel log contained non-UTF-8 output; %d bytes>", length);
+            free(buffer);
+        } else {
+            wq_log(@"<kernel log formatting allocation failed; %d bytes>", length);
+        }
+    }
+
+    va_end(args);
+    return consoleResult;
+}
+
+// MARK: - kernel panic reports
+//
+// A kernel-channel attempt that panics leaves nothing in this app's log: the
+// previous session just stops mid-line. CrashReporter has the report from the
+// next boot on, so read it there. Only meaningful after the escape, when the
+// report folders are inside the process's reach.
+
+static NSArray<NSString *> *wq_panic_report_dirs(void)
+{
+    return @[ @"/private/var/mobile/Library/Logs/CrashReporter",
+              @"/private/var/mobile/Library/Logs/CrashReporter/DiagnosticLogs",
+              @"/private/var/mobile/Library/Logs/CrashReporter/Retired",
+              @"/private/var/logs/CrashReporter" ];
+}
+
+static NSArray<NSDictionary<id, id> *> *wq_recent_panic_reports(NSUInteger limit)
+{
+    NSMutableArray<NSDictionary<id, id> *> *found = [NSMutableArray new];
+    time_t now = time(NULL);
+    for (NSString *dir in wq_panic_report_dirs()) {
+        for (NSString *name in wq_list(dir, NULL) ?: @[]) {
+            NSString *lower = name.lowercaseString;
+            if (![lower containsString:@"panic"]) continue;
+            if (!([lower hasSuffix:@".ips"] || [lower hasSuffix:@".panic"] ||
+                  [lower containsString:@"panic-full"] || [lower containsString:@"panic-base"])) continue;
+            NSString *path = [dir stringByAppendingPathComponent:name];
+            struct stat st;
+            if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            // A report from months ago says nothing about this week's reboots.
+            if (now > 0 && st.st_mtime > 0 && now - st.st_mtime > 14 * 24 * 3600) continue;
+            [found addObject:@{ @"path": path, @"time": @(st.st_mtime) }];
+        }
+    }
+    [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"time"] compare:a[@"time"]];
+    }];
+    // One report per reboot is the normal case; this run's panic is usually the
+    // newest, but exit-time panics can be older than a later scan panic, so
+    // report a few.
+    if (found.count > limit) return [found subarrayWithRange:NSMakeRange(0, limit)];
+    return found;
+}
+
+// The fault itself: .ips files carry "panicString", older .panic files start
+// with a readable header.
+static NSString *wq_panic_fault_line(NSString *path)
+{
+    NSData *data = wq_read(path, 512 * 1024, NULL);
+    if (!data.length) return @"(could not be read)";
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!text.length) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+    if (!text.length) return @"(not text)";
+    NSUInteger from = 0;
+    NSRange panicRange = [text rangeOfString:@"panicString"];
+    if (panicRange.location != NSNotFound) from = panicRange.location;
+    NSUInteger limit = MIN(text.length - from, (NSUInteger)600);
+    NSString *snippet = [text substringWithRange:NSMakeRange(from, limit)];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\\n" withString:@" | "];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\n" withString:@" | "];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\\t" withString:@" "];
+    snippet = [snippet stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    return [snippet stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
+
+NSString *wq_recent_panic_summary(void)
+{
+    NSArray<NSDictionary<id, id> *> *reports = wq_recent_panic_reports(6);
+    if (!reports.count) return nil;
+    NSMutableArray<NSString *> *parts = [NSMutableArray new];
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"MM-dd HH:mm:ss";
+    for (NSDictionary *report in reports) {
+        NSString *path = report[@"path"];
+        NSDate *when = [NSDate dateWithTimeIntervalSince1970:[report[@"time"] doubleValue]];
+        [parts addObject:[NSString stringWithFormat:@"%@ (%@): %@",
+                          path.lastPathComponent,
+                          [formatter stringFromDate:when] ?: @"?",
+                          wq_panic_fault_line(path)]];
+    }
+    return [parts componentsJoinedByString:@"\n"];
 }
 
 NSString *wq_log_text(void)
@@ -841,12 +970,27 @@ static NSMutableArray<NSString *> *gGrantOrder;   // oldest first
 // granted again when they are next used.
 static const NSUInteger kMaxGrants = 192;
 
+// Handles the hotd0g channel produced are released through the bridge, not by
+// sandbox_extension_release: keep them in their own set so a channel change
+// mid-process cannot free them the wrong way.
+static NSMutableSet<NSNumber *> *gHotd0gHandles;
+
 static void wq_release_handle(int64_t handle)
 {
+    if (handle < 0) return;
+    if (gHotd0gHandles) {
+        NSNumber *boxed = @(handle);
+        BOOL hot = NO;
+        @synchronized (gHotd0gHandles) {
+            hot = [gHotd0gHandles containsObject:boxed];
+            if (hot) [gHotd0gHandles removeObject:boxed];
+        }
+        if (hot) { hd_release(handle); return; }
+    }
     typedef int (*ext_release_fn)(int64_t);
     static ext_release_fn release;
     if (!release) release = (ext_release_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_release");
-    if (release && handle >= 0) release(handle);
+    if (release) release(handle);
 }
 static NSRecursiveLock *gGrantLock;
 
@@ -890,6 +1034,60 @@ BOOL wq_grant(NSString *path)
         [gGrants removeObjectForKey:oldest];
         [gGrantOrder removeObjectAtIndex:0];
     }
+    if (!gHotd0gHandles) {
+        @synchronized (NSNull.null) {
+            if (!gHotd0gHandles) gHotd0gHandles = [NSMutableSet new];
+        }
+    }
+
+    // The kernel chain removes the sandbox outright: there is no extension to
+    // issue, and a token would only add a handle the system has to track.
+    if (wq_route_is_kernel()) {
+        if (!wq_kernel_active()) {
+            wq_log(@"grant: kernel channel picked but the chain is not up yet (%@)", key);
+            [gGrantLock unlock];
+            return NO;
+        }
+        if (!wq_grant_opens(key)) {
+            wq_log(@"grant: kernel chain is up but %@ still does not open", key);
+            [gGrantLock unlock];
+            return NO;
+        }
+        gGrants[key] = @(0);
+        [gGrantOrder addObject:key];
+        [gGrantLock unlock];
+        return YES;
+    }
+
+    // hotd0g: the VoiceShortcuts daemon resolves a forged bookmark and hands
+    // back a real sandbox extension for the path.
+    if (wq_route_is_hotd0g()) {
+        // 目录授权覆盖子树：父目录已经拿到扩展时不再为子路径跑一次握手。
+        // 这里不把子路径登记进 gGrants：它没有自己的句柄，登记进去会让
+        // LRU 淘汰时把父目录还在用的句柄释放掉。命中就当场成功，开销只是
+        // 一次最多 192 条的字符串前缀比较。
+        for (NSString *granted in gGrants.allKeys) {
+            if ([key hasPrefix:[granted stringByAppendingString:@"/"]]) {
+                [gGrantLock unlock];
+                return YES;
+            }
+        }
+        NSDictionary<NSString *, id> *grant = hd_grant(key);
+        int64_t hotHandle = [grant[@"handle"] respondsToSelector:@selector(longLongValue)]
+            ? [grant[@"handle"] longLongValue] : -1;
+        if (![grant[@"ok"] boolValue] || hotHandle < 0) {
+            NSString *reason = [grant[@"error"] isKindOfClass:NSString.class] ? grant[@"error"] : @"unknown";
+            wq_log(@"grant: hotd0g failed for %@ (%@)", key, reason);
+            [gGrantLock unlock];
+            return NO;
+        }
+        @synchronized (gHotd0gHandles) { [gHotd0gHandles addObject:@(hotHandle)]; }
+        gGrants[key] = @(hotHandle);
+        [gGrantOrder addObject:key];
+        [gGrantLock unlock];
+        return YES;
+    }
+
     struct stat st;
     BOOL badQuery = wq_route_is_bad_query();
     if (!badQuery && lstat(key.fileSystemRepresentation, &st) != 0) {

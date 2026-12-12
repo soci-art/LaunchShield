@@ -8,12 +8,12 @@ import AVFoundation
 
 extension AppState {
 
-    /// 跑一次版本确认：启动和每次回前台都跑，查的过程中界面是锁的。
+    /// 跑一次版本确认：启动和每次回前台都跑。
+    /// 本次打开还没确认过时，查的过程中界面是锁的；已经确认是最新版后，
+    /// 回前台只在后台悄悄复查，不再弹确认界面，查到新版才锁（Grace 2026-11-30 改定）。
     /// 查到新版顺手把下载地址备好，「应用更新」里能直接下载。
     func runVersionGate() {
-        guard !versionGateInFlight else { return }
-        // 已经确认是最新版后，回前台只在后台悄悄复查，不再弹确认
-        // 界面；查到新版才锁，复查没连上不锁（Grace 2026-11-30 改定）。
+        guard GitHubUpdate.isPrereleaseChannel, !versionGateInFlight else { return }
         let silent = versionGate == .open
         versionGateInFlight = true
         if !silent { versionGate = .checking }
@@ -26,7 +26,7 @@ extension AppState {
                 } else {
                     self.versionGate = .lockedUnverified
                     self.stopForegroundRecurrenceMonitor()
-                    self.log("版本确认失败：没连上，先锁定，联网后重新检查。", .warning)
+                    self.log("版本确认失败：没连上，预发行版先锁定，联网后重新检查。", .warning)
                 }
                 return
             }
@@ -125,7 +125,7 @@ extension AppState {
     }
 
     func checkUpdateOnLaunch(completion: @escaping () -> Void = {}) {
-        GitHubUpdate.fetchLatestForUpdate(includeKernel: checkKernelUpdates) { [weak self] info, _ in
+        GitHubUpdate.fetchLatest { [weak self] info, _ in
             guard let self else { completion(); return }
             defer { completion() }
             guard let info else { return }
@@ -155,7 +155,7 @@ extension AppState {
         availableDownloadSize = 0
         availableDownloadDigest = ""
         downloadedIPA = nil
-        GitHubUpdate.fetchLatestForUpdate(includeKernel: checkKernelUpdates) { [weak self] info, message in
+        GitHubUpdate.fetchLatest { [weak self] info, message in
             guard let self = self else { return }
             guard let info else {
                 self.updateStatus = "检查失败"

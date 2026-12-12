@@ -215,29 +215,69 @@ final class AppState: ObservableObject {
     /// 通道就绪改成异步探明：冷启动先出界面，不再被通道发现堵住首帧。
     @Published private(set) var channelReady = false
     @Published private(set) var channelChecking = true
+
+    // MARK: - 通道（bad_query / worse_query / hotd0g / kernel）
+
+    /// 用户选中的通道标识；"auto" 表示跟随签名自动挑。
+    @Published private(set) var channelChoice = "auto"
+    /// 可用性诊断的结论：通过或失败都会有一句话说明。
+    @Published private(set) var diagnosisText: String?
+    @Published private(set) var diagnosing = false
+    /// 诊断单飞：一次只跑一份。
+    private var diagnosisInFlight = false
+    /// 每次诊断的编号：超时或换代之后，旧结果不再写回界面。
+    private var diagnosisToken = 0
+    /// panic 报告每个进程只补读一次。
+    private var kernelPanicsLogged = false
+    /// 诊断走自己的并发队列，不占 work 那条串行队列：一次握手卡住时，
+    /// 后面的重试还排得上队（串行队列会把重试一起堵死）。
+    private static let diagnosisQueue =
+        DispatchQueue(label: "com.sociart.launchshield.diagnosis", qos: .userInitiated, attributes: .concurrent)
+
+    /// 通道没就绪之前，除了「检测更新」和「日志」，其它功能一律置灰。
+    var featureLocked: Bool { forceLocked || !channelReady }
+
+    /// 通道面板用的四条（含自动）。supported 只表示版本/设备层面存在，
+    /// 不等于可用——可用要跑诊断。
+    struct ChannelOption: Identifiable {
+        let id: String
+        let title: String
+        let supported: Bool
+    }
+
+    var channelOptions: [ChannelOption] {
+        ["auto", "bad_query", "worse_query", "hotd0g", "kernel"].map {
+            ChannelOption(id: $0, title: AppState.channelTitle($0), supported: channel.channelSupported($0))
+        }
+    }
+
+    static func channelTitle(_ identifier: String) -> String {
+        switch identifier {
+        case "bad_query": return "bad_query"
+        case "worse_query": return "worse_query"
+        case "hotd0g": return "hotd0g"
+        case "kernel": return "kernel"
+        default: return "自动"
+        }
+    }
     /// 自动识别的签名方式："cert" / "free" / "livecontainer"。
     @Published private(set) var signMethod: String? = nil
-    /// 版本与系统不对应：正式版装在 iOS 17/18 上——那是内核专用版的
-    /// 地盘。界面除「应用更新」外全部置灰，另有弹窗指路。
-    var editionMismatch: Bool {
-        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        return major == 17 || major == 18
-    }
-    /// 强制更新锁（Grace 2026-11-30 定，三条线都生效，各查各线）：
+    /// 预发行强制更新锁（Grace 2026-11-30 定，只对预发行通道生效）：
     /// 打开和每次回前台都要先联网确认版本——查到新版锁全功能、
     /// 只放行「应用更新」；查不到也锁，确认是最新版才放行。
     enum VersionGate: Equatable {
-        case off                    // 预留（当前三条线都启用）
+        case off                    // 不是预发行通道，永远不锁
         case checking               // 正在确认版本
         case open                   // 已确认是最新版
         case lockedUpdate(String)   // 有新版（值是远端版本字样）
         case lockedUnverified       // 查不到，没确认成
     }
 
-    @Published var versionGate: VersionGate = .checking
+    @Published var versionGate: VersionGate =
+        GitHubUpdate.isPrereleaseChannel ? .checking : .off
 
     /// 锁着的时候，界面除「应用更新」外全部不可操作
-    /// （和版本不对应置灰同款，ContentView 共用这一个判断）。
+    /// （ContentView 的置灰判断共用这一个）。
     var forceLocked: Bool {
         switch versionGate {
         case .checking, .lockedUpdate, .lockedUnverified: return true
@@ -397,11 +437,6 @@ final class AppState: ObservableObject {
     /// 最近一次扫描跳过的已冻结 0 字节文件数（去重：不重复清零、不重复备份）。
     @Published var lastScanSkippedFrozen = 0
     @Published var updateStatus = ""
-    /// 「内核专用更新」开关（只在 iOS 17/18 的正式版上显示）：打开后
-    /// 检测更新改查内核线的最新版；默认关，关了只看正式版。
-    @Published var checkKernelUpdates = UserDefaults.standard.bool(forKey: "app.checkKernelUpdates") {
-        didSet { UserDefaults.standard.set(checkKernelUpdates, forKey: "app.checkKernelUpdates") }
-    }
     @Published var rulesStatus = ""
     @Published var availableVersion: String?
     /// 有新版时要弹的更新提醒（清单第 12 条的新弹窗：一句话＋取消／更新两个按钮）。
@@ -825,31 +860,125 @@ final class AppState: ObservableObject {
     /// 通道发现放到后台：界面先出来，就绪后再补上容器、配方复查和启动补扫。
     /// 签名方式由底层读取签名配置自动识别。
     func recheckChannel() {
-        work.async {
+        runChannelDiagnosis()
+    }
+
+    /// 选一条通道：存下来、清掉旧结论，然后立刻跑一次诊断。
+    func selectChannel(_ identifier: String) {
+        guard identifier != channelChoice else { return }
+        channel.selectChannel(identifier)
+        channelChoice = identifier
+        channelReady = false
+        diagnosisText = nil
+        log("通道切换为「\(AppState.channelTitle(identifier))」，开始可用性诊断", .notice)
+        runChannelDiagnosis()
+    }
+
+    /// 跑一次可用性诊断。通道就绪只认这个结论——之前那种“签名看着对就算好”
+    /// 的判断不再直接放行。
+    func runChannelDiagnosis() {
+        guard !diagnosisInFlight else { return }
+        diagnosisInFlight = true
+        diagnosing = true
+        channelChecking = true
+        diagnosisToken += 1
+        let token = diagnosisToken
+
+        // 看门狗：底层是同步握手，没有回执时原来会一直卡在「诊断中」，
+        // 只能把应用从后台划掉才能恢复。到点就把界面放出来，让用户能重试
+        // 或换通道；真正的调用留在后台自己收尾。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.diagnosisInFlight, self.diagnosisToken == token else { return }
+            self.diagnosisInFlight = false
+            self.diagnosing = false
+            self.channelChecking = false
+            self.channelReady = false
+            self.diagnosisText = "诊断没有回应（15 秒）：这条通道的握手卡住了。再点一次「可用性诊断」会先断开重建连接再试；还不行就换一条通道。"
+            self.log("通道诊断超时（15 秒），已停止等待", .warning)
+        }
+
+        Self.diagnosisQueue.async {
             let detectedMethod = self.channel.signMethod
-            let ok = self.channel.isAvailable
+            let choice = self.channel.selectedChannel
+            let result = self.channel.runDiagnosis()
             let route = self.channel.routeDetail
             let group = self.channel.groupText
             DispatchQueue.main.async {
-                self.signMethod = detectedMethod
-                self.channelReady = ok
+                // 超时之后旧结果不再覆盖界面。
+                guard self.diagnosisToken == token else { return }
+                self.diagnosisInFlight = false
+                self.diagnosing = false
                 self.channelChecking = false
+                self.signMethod = detectedMethod
+                self.channelChoice = choice
+                self.diagnosisText = result.detail
+                self.channelReady = result.passed
                 self.log("访问路线：\(route)", .info)
-                if ok {
+                if result.passed {
                     self.log("文件通道就绪（\(self.channel.routeName)），\(group)", .success)
                 } else {
-                    self.log(self.channel.unavailableReason, .warning)
+                    self.log("通道「\(AppState.channelTitle(choice))」未就绪：\(result.detail)", .warning)
                 }
-                guard ok else { return }
+                guard result.passed else { return }
+                if choice == "kernel", !self.kernelPanicsLogged {
+                    self.kernelPanicsLogged = true
+                    self.channel.logRecentKernelPanics()
+                }
                 self.refreshTargetPath()
                 if self.forceLocked {
-                    // 强制更新锁：版本没确认放行之前，启动补扫
-                    // 和守护复查都先停着，放行时在版本确认那边补跑。
                     self.startupWorkDeferred = true
                     self.log("版本还没确认是最新版，启动补扫和守护复查先暂停。", .info)
                 } else {
                     self.runStartupWork()
                 }
+            }
+        }
+    }
+
+    /// kernel 通道：启动内核链（1–3 分钟），跑完再诊断一次。
+    func startKernelChannel() {
+        guard channel.kernelSupported else {
+            alertText = "kernel 通道只支持 iOS 17.0–18.7.1，这台设备用不了。"
+            return
+        }
+        guard !channel.kernelRunning else {
+            alertText = "内核正在启动中，等它跑完再看结果。"
+            return
+        }
+        if channel.kernelActive {
+            alertText = "内核链已经生效了，直接点「可用性诊断」就行。"
+            return
+        }
+        // 刚重启完就点：不是故障，是设备还没缓过来，等冷却过了再点。
+        let wait = channel.kernelBootWaitSeconds
+        if wait > 0 {
+            log("kernel：刚重启 \(wait) 秒后才能启动，这次没有执行", .warning)
+            alertText = "手机刚重启完，内核链要等 \(wait) 秒再启动。上一轮留下的内存和套接字还没回收完，"
+                + "这时候点大概率会立刻再重启一次——这不是故障，等一会儿就好。"
+            return
+        }
+        isBusy = true
+        busyText = "正在启动内核，可能要 1–3 分钟，请留在前台…"
+        log("kernel：开始启动，通常 1–3 分钟", .notice)
+        work.async {
+            let ok = self.channel.startKernel()
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.busyText = ""
+                guard ok else {
+                    self.channelReady = false
+                    let wait = self.channel.kernelBootWaitSeconds
+                    self.log("kernel：这次没起来（这类链路是概率性的，失败时多半伴随一次重启）", .warning)
+                    self.alertText = wait > 0
+                        ? "这次内核链没起来——不是 bug。这类链路本身是概率性的，失败时手机会重启一次。"
+                            + "现在刚重启完，请再等 \(wait) 秒，然后重新打开应用点一次「启动内核」。"
+                        : "这次内核链没起来——不是 bug。这类链路是概率性的，大约一半能成功；"
+                            + "重启后等两分钟，重新打开应用再点一次，通常第二次就能过。"
+                    return
+                }
+                self.log("kernel：内核链已生效，沙盒已放开", .success)
+                self.channel.logRecentKernelPanics()
+                self.runChannelDiagnosis()
             }
         }
     }
@@ -869,28 +998,31 @@ final class AppState: ObservableObject {
     /// 界面、不查更新、不拉图标。跑完把一句话结果交回去，快捷
     /// 指令会显示出来；全程写进日志，事后打开 App 能查。
     func runShortcutRecheck(completion: @escaping (String) -> Void) {
-        // 强制更新锁同样管这里：不是最新版（或者没确认成），
+        // 预发行强制更新锁同样管这里：不是最新版（或者没确认成），
         // 快捷指令复查也暂停，不动任何文件。确认最多等 12 秒，
         // 超时按没确认成算。
-        var answered = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
-            guard !answered else { return }
-            answered = true
-            self.log("快捷指令复查：版本确认超时，已暂停，先打开应用确认版本。", .warning)
-            completion("版本确认超时，复查已暂停，请先打开 LaunchShield 确认是最新版")
-        }
-        GitHubUpdate.fetchLatest { [weak self] info, _ in
-            guard let self, !answered else { return }
-            answered = true
-            let current = self.appVersionText.components(separatedBy: "(").first ?? "0.1.0"
-            if let info, !Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
-                self.performShortcutRecheck(completion: completion)
-            } else {
-                self.log("快捷指令复查：不是最新版（或没确认成），已暂停。", .warning)
-                completion("不是最新版，复查已暂停，请先打开 LaunchShield 更新到最新版")
+        if GitHubUpdate.isPrereleaseChannel {
+            var answered = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+                guard !answered else { return }
+                answered = true
+                self.log("快捷指令复查：版本确认超时，已暂停，先打开应用确认版本。", .warning)
+                completion("版本确认超时，复查已暂停，请先打开 LaunchShield 确认是最新版")
             }
+            GitHubUpdate.fetchLatest { [weak self] info, _ in
+                guard let self, !answered else { return }
+                answered = true
+                let current = self.appVersionText.components(separatedBy: "(").first ?? "0.1.0"
+                if let info, !Self.isUpdateAvailable(info, currentVersion: current, currentBuild: self.appBuildNumber) {
+                    self.performShortcutRecheck(completion: completion)
+                } else {
+                    self.log("快捷指令复查：不是最新版（或没确认成），已暂停。", .warning)
+                    completion("不是最新版，复查已暂停，请先打开 LaunchShield 更新到最新版")
+                }
+            }
+            return
         }
-        return
+        performShortcutRecheck(completion: completion)
     }
 
     private func performShortcutRecheck(completion: @escaping (String) -> Void) {

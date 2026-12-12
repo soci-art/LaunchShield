@@ -77,6 +77,34 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Forgets the cached route so the next query re-reads the signed profile.
 - (void)resetRoute;
+
+#pragma mark - 通道选择与可用性诊断
+
+/// 用户选的通道："auto" / "bad_query" / "worse_query" / "hotd0g" / "kernel"。
+@property (nonatomic, readonly, copy) NSString *chosenIdentifier;
+@property (nonatomic, readonly, copy) NSString *chosenTitle;
+/// 存下选择并清掉已缓存的路线和诊断结论；随后调用 probeAvailability: 才算就绪。
+- (void)chooseIdentifier:(NSString *)identifier;
+/// 这条通道在当前系统/设备上是否存在（用来标灰，不是可用性结论）。
+- (BOOL)supportsIdentifier:(NSString *)identifier;
+
+/// 真跑一次可用性诊断并缓存结论。同步执行，调用方放到后台线程。
+- (BOOL)probeAvailability:(NSString *_Nullable *_Nullable)detail;
+@property (nonatomic, readonly) BOOL availabilityPassed;
+@property (nonatomic, readonly, copy, nullable) NSString *availabilityDetail;
+
+#pragma mark - kernel
+
+@property (nonatomic, readonly) BOOL kernelSupported;
+@property (nonatomic, readonly) BOOL kernelActive;
+@property (nonatomic, readonly) BOOL kernelRunning;
+@property (nonatomic, readonly) BOOL kernelFailed;
+/// 启动内核链，通常阻塞 1–3 分钟；失败时应用可能重启。同步，放后台跑。
+- (BOOL)startKernel;
+/// 刚重启完的冷却秒数；0 表示现在可以启动。
+@property (nonatomic, readonly) NSInteger kernelBootWaitSeconds;
+/// 内核链生效后补读上次会话的 panic 报告（沙盒放开之前读不到）。
+- (void)logRecentKernelPanics;
 /// 丢掉内存里的应用/共享组容器列表，下次查询重新枚举。
 - (void)invalidateContainers;
 /// 放掉所有 MCM 容器租约（长任务分批之间、进后台前调用）。

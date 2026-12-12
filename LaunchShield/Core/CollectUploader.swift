@@ -117,18 +117,6 @@ enum GitHubUpdate {
         fetchLatest(mirror: 0, channel: channel, completion: completion)
     }
 
-    /// 检测更新用的查法：正式版在 iOS 17/18 上打开「内核专用更新」
-    /// 开关时，改查内核线的最新版；其余情况都只看本通道。
-    /// 公告跟着这次取回的发行版走。
-    static func fetchLatestForUpdate(includeKernel: Bool,
-                                     completion: @escaping (VersionInfo?, String) -> Void) {
-        guard includeKernel, channel == .formal else {
-            fetchLatest(completion: completion)
-            return
-        }
-        fetchLatest(mirror: 0, channel: .kernel, completion: completion)
-    }
-
     private static func fetchLatest(mirror: Int, channel: ChannelKind, completion: @escaping (VersionInfo?, String) -> Void) {
         guard mirror < mirrors.count else {
             completion(nil, "三条线路都没连上 GitHub")
