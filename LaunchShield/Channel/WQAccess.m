@@ -298,6 +298,50 @@ void wq_log(NSString *format, ...)
     [gLogLock unlock];
 }
 
+// printf-compatible bridge for the kernel channel's C sources. They redefine
+// printf to this so every diagnostic line lands in the app log as well; the
+// console output is preserved unchanged (a kernel panic is read off the
+// console, not the log file).
+int wq_kernel_printf(const char *format, ...)
+{
+    if (!format) return -1;
+
+    va_list args;
+    va_start(args, format);
+
+    va_list consoleArgs;
+    va_copy(consoleArgs, args);
+    int consoleResult = vfprintf(stdout, format, consoleArgs);
+    va_end(consoleArgs);
+    fflush(stdout);
+
+    va_list lengthArgs;
+    va_copy(lengthArgs, args);
+    int length = vsnprintf(NULL, 0, format, lengthArgs);
+    va_end(lengthArgs);
+
+    if (length >= 0) {
+        char *buffer = malloc((size_t)length + 1);
+        if (buffer) {
+            va_list renderArgs;
+            va_copy(renderArgs, args);
+            vsnprintf(buffer, (size_t)length + 1, format, renderArgs);
+            va_end(renderArgs);
+            NSString *message = [[NSString alloc] initWithBytes:buffer
+                                                         length:(NSUInteger)length
+                                                       encoding:NSUTF8StringEncoding];
+            if (message.length) wq_log(@"%@", message);
+            else wq_log(@"<kernel log contained non-UTF-8 output; %d bytes>", length);
+            free(buffer);
+        } else {
+            wq_log(@"<kernel log formatting allocation failed; %d bytes>", length);
+        }
+    }
+
+    va_end(args);
+    return consoleResult;
+}
+
 NSString *wq_log_text(void)
 {
     wq_log_initialize();

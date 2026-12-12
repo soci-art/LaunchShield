@@ -14,6 +14,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Log shared with the UI.
 void wq_log(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+// printf 的替身：内核通道那几个 C 源文件用 `#define printf wq_kernel_printf`
+// 把它们的诊断输出同时写进应用日志（控制台输出照旧）。声明必须放在这里，
+// 那五个文件都 include 本头。
+int wq_kernel_printf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 NSString *wq_log_text(void);
 
 // Detects signing mode from the app's embedded provisioning profile.
