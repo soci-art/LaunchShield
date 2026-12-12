@@ -1261,6 +1261,7 @@ BOOL wq_is_backup_storage_path(NSString *path)
 }
 
 static int wq_open(NSString *path, int flags, mode_t mode);
+static int wq_open_in_parent(NSString *path, int flags, mode_t mode);
 static int wq_open_directory_flags(NSString *path, int flags);
 
 // Copies everything from fd `in` to fd `out` in chunks; fsyncs `out`.
@@ -1526,7 +1527,7 @@ static BOOL wq_mutation_backup(NSString *path, WQMutation *mutation, NSString **
 
 static BOOL wq_restore_backup_fd(WQMutation *mutation, NSString *backup, NSString **errorText)
 {
-    int in = WQOpenRegularAt(AT_FDCWD, backup.fileSystemRepresentation, O_RDONLY, 0);
+    int in = wq_open_in_parent(backup, O_RDONLY, 0);
     if (in < 0) { if (errorText) *errorText = wq_errno(errno); return NO; }
     // This is still the original, locked descriptor, never a reopened pathname.
     BOOL ok = lseek(mutation->fd, 0, SEEK_SET) >= 0 && ftruncate(mutation->fd, 0) == 0 &&
@@ -1800,17 +1801,42 @@ NSArray<NSDictionary<NSString *, id> *> *wq_walk_files(NSString *root,
     return state.files;
 }
 
+// Open `path` without letting any component of it be a symbolic link.
+//
+// The last component is covered by WQOpenRegularAt, but a full-path openat()
+// still resolves the ancestors through the kernel, which follows links. The
+// grant only hands out a path permission; it says nothing about whether that
+// path is the file the caller named, so a link planted in an app's container
+// would send a read — or a write — to its target. Walking the ancestors with
+// WQOpenDirectoryNoLinksFlags gives the same guarantee the mutation, backup and
+// rollback paths already rely on.
+static int wq_open_in_parent(NSString *path, int flags, mode_t mode)
+{
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    int directory = WQOpenDirectoryNoLinksFlags(parent, O_SEARCH);
+    // Traversal can be refused even when the file itself was granted: ask for
+    // the folder too, exactly as the mutation path does.
+    if (directory < 0 && wq_is_denied(errno) && wq_grant(parent))
+        directory = WQOpenDirectoryNoLinksFlags(parent, O_SEARCH);
+    if (directory < 0) return -1;
+    int fd = WQOpenRegularAt(directory, path.lastPathComponent.fileSystemRepresentation, flags, mode);
+    int error = errno;
+    close(directory);
+    errno = error;
+    return fd;
+}
+
 static int wq_open(NSString *path, int flags, mode_t mode)
 {
     if (flags & O_TRUNC) { errno = EINVAL; return -1; }
-    int fd = WQOpenRegularAt(AT_FDCWD, path.fileSystemRepresentation, flags, mode);
+    int fd = wq_open_in_parent(path, flags, mode);
     if (fd >= 0 || !wq_is_denied(errno)) return fd;
     // The file's own folder first, then the file itself.
     if (wq_grant(path.stringByDeletingLastPathComponent)) {
-        fd = WQOpenRegularAt(AT_FDCWD, path.fileSystemRepresentation, flags, mode);
+        fd = wq_open_in_parent(path, flags, mode);
         if (fd >= 0 || !wq_is_denied(errno)) return fd;
     }
-    if (!(flags & O_CREAT) && wq_grant(path)) fd = WQOpenRegularAt(AT_FDCWD, path.fileSystemRepresentation, flags, mode);
+    if (!(flags & O_CREAT) && wq_grant(path)) fd = wq_open_in_parent(path, flags, mode);
     if (fd < 0) {
         // Say why: a sandbox refusal (EPERM) and plain Unix permissions
         // (EACCES: owner/mode don't allow it) need different fixes.
@@ -1963,7 +1989,7 @@ static BOOL wq_write_from_file_checked(NSString *path, NSString *source, NSDicti
                                        NSString **backupUnit, NSString **errorText)
 {
     if (backupUnit) *backupUnit = nil;
-    int in = WQOpenRegularAt(AT_FDCWD, source.fileSystemRepresentation, O_RDONLY, 0);
+    int in = wq_open_in_parent(source, O_RDONLY, 0);
     if (in < 0) { if (errorText) *errorText = wq_errno(errno); return NO; }
     WQMutation mutation;
     if (!wq_mutation_open(path, expected, &mutation, O_RDWR, errorText)) { close(in); return NO; }
@@ -2017,7 +2043,7 @@ BOOL wq_backup_local_copy(NSString *originalPath, NSString *source, NSString **b
             return NO;
         }
     }
-    int in = WQOpenRegularAt(AT_FDCWD, source.fileSystemRepresentation, O_RDONLY, 0);
+    int in = wq_open_in_parent(source, O_RDONLY, 0);
     if (in < 0) { if (errorText) *errorText = wq_errno(errno); return NO; }
     BOOL ok = wq_backup_fd(originalPath, in, stamp, NULL, errorText);
     close(in);
