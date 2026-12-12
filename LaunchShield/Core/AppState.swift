@@ -227,7 +227,7 @@ final class AppState: ObservableObject {
     private var diagnosisInFlight = false
 
     /// 通道没就绪之前，除了「检测更新」和「日志」，其它功能一律置灰。
-    var featureLocked: Bool { editionMismatch || forceLocked || !channelReady }
+    var featureLocked: Bool { forceLocked || !channelReady }
 
     /// 通道面板用的四条（含自动）。supported 只表示版本/设备层面存在，
     /// 不等于可用——可用要跑诊断。
@@ -254,12 +254,6 @@ final class AppState: ObservableObject {
     }
     /// 自动识别的签名方式："cert" / "free" / "livecontainer"。
     @Published private(set) var signMethod: String? = nil
-    /// 内核版已经并进同一条构建：iOS 17/18 走 kernel 通道，不再有
-    /// 「版本不对应」这回事。这个开关保留着，是为了让界面里那些
-    /// 置灰判断还能共用同一个入口。
-    var editionMismatch: Bool {
-        false
-    }
     /// 预发行强制更新锁（Grace 2026-11-30 定，只对预发行通道生效）：
     /// 打开和每次回前台都要先联网确认版本——查到新版锁全功能、
     /// 只放行「应用更新」；查不到也锁，确认是最新版才放行。
@@ -275,7 +269,7 @@ final class AppState: ObservableObject {
         GitHubUpdate.isPrereleaseChannel ? .checking : .off
 
     /// 锁着的时候，界面除「应用更新」外全部不可操作
-    /// （和版本不对应置灰同款，ContentView 共用这一个判断）。
+    /// （ContentView 的置灰判断共用这一个）。
     var forceLocked: Bool {
         switch versionGate {
         case .checking, .lockedUpdate, .lockedUnverified: return true
@@ -435,11 +429,6 @@ final class AppState: ObservableObject {
     /// 最近一次扫描跳过的已冻结 0 字节文件数（去重：不重复清零、不重复备份）。
     @Published var lastScanSkippedFrozen = 0
     @Published var updateStatus = ""
-    /// 「内核专用更新」开关（只在 iOS 17/18 的正式版上显示）：打开后
-    /// 检测更新改查内核线的最新版；默认关，关了只看正式版。
-    @Published var checkKernelUpdates = UserDefaults.standard.bool(forKey: "app.checkKernelUpdates") {
-        didSet { UserDefaults.standard.set(checkKernelUpdates, forKey: "app.checkKernelUpdates") }
-    }
     @Published var rulesStatus = ""
     @Published var availableVersion: String?
     /// 有新版时要弹的更新提醒（清单第 12 条的新弹窗：一句话＋取消／更新两个按钮）。

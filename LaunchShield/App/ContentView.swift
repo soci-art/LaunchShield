@@ -19,7 +19,6 @@ struct ContentView: View {
     @State private var showClearScanConfirm = false
     @State private var showClearCacheConfirm = false
     @State private var showRestoreConfirm = false
-    @State private var showMismatchAlert = false
     @State private var ipaShareItem: ShareItem?
 
     var body: some View {
@@ -36,21 +35,19 @@ struct ContentView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 24) {
                         header
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.forceLocked)
+                            .opacity(state.forceLocked ? 0.45 : 1)
                         authorCard
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.forceLocked)
+                            .opacity(state.forceLocked ? 0.45 : 1)
                         announcementEntry
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.forceLocked)
+                            .opacity(state.forceLocked ? 0.45 : 1)
                         tutorialEntry
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.forceLocked)
+                            .opacity(state.forceLocked ? 0.45 : 1)
                         channelCard
-                        if state.editionMismatch {
-                            mismatchCard
-                        } else if state.forceLocked {
+                        if state.forceLocked {
                             versionGateCard
                         } else {
                             heroCard
@@ -79,8 +76,8 @@ struct ContentView: View {
                             .disabled(state.featureLocked)
                             .opacity(state.featureLocked ? 0.45 : 1)
                         logSection
-                            .disabled(state.editionMismatch || state.forceLocked)
-                            .opacity(state.editionMismatch || state.forceLocked ? 0.45 : 1)
+                            .disabled(state.forceLocked)
+                            .opacity(state.forceLocked ? 0.45 : 1)
                         updateSection
                         footer
                             .disabled(state.featureLocked)
@@ -134,11 +131,6 @@ struct ContentView: View {
             // 预发行强制更新锁：刚打开也确认一次（bootstrap 里
             // 已经跑过，在飞的闸门会把这次挡掉，不会重复查）。
             state.runVersionGate()
-            // 版本与系统不对应：每次打开都弹一次窗指路，
-            // 界面本身已经置灰，只剩「应用更新」能用。
-            if state.editionMismatch {
-                showMismatchAlert = true
-            }
         }
         .sheet(isPresented: $showCheckPicker) {
             AppPickerView(mode: .check).environmentObject(state)
@@ -176,13 +168,7 @@ struct ContentView: View {
         // 弹窗重构（Grace 2026-11-26）：主页的确认框和提示框统一走
         // 居中卡片对话框，不再用系统对话框；同一时间只出一张。
         .overlay {
-            if showMismatchAlert {
-                AppDialog(icon: "exclamationmark.triangle", iconTint: .orange,
-                          title: "这个版本不支持你的系统",
-                          message: "你装的是正式版，它只支持 iOS 26/27。你的系统是 iOS 17/18，要用内核专用版：到下面「应用更新」里打开「内核专用更新」，再点「检测更新」，就能下载内核专用版。其他功能暂时用不了。",
-                          actions: [AppDialogAction(title: "知道了") { showMismatchAlert = false }],
-                          cancelTitle: nil)
-            } else if showNeedScanAlert {
+            if showNeedScanAlert {
                 AppDialog(icon: "magnifyingglass",
                           title: "还没有扫描到素材",
                           message: "开始去除广告只处理已经扫描到的素材。你还没有扫描，先去扫描一遍，扫完再回来去除。",
@@ -388,33 +374,9 @@ struct ContentView: View {
     }
 
     private var pillText: String {
-        if state.editionMismatch { return "版本不对应" }
         if state.channelChecking { return "正在诊断通道" }
         // 通道就绪只认可用性诊断：没跑过、没通过都显示尚未就绪。
         return state.channelReady ? "通道就绪" : "通道尚未就绪"
-    }
-
-    // MARK: - Edition mismatch (iOS 17/18 on the formal edition)
-
-    /// 正式版装在 iOS 17/18 上：整页已置灰，只剩这张说明卡和
-    /// 下面的「应用更新」能用，指用户去拿内核专用版。
-    private var mismatchCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("版本与系统不对应")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Color.primaryText)
-            Text("你装的是正式版，它只支持 iOS 26/27。你的系统是 iOS 17/18，要用内核专用版。")
-                .font(.system(size: 13))
-                .foregroundStyle(Color.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("到下面「应用更新」里打开「内核专用更新」，再点「检测更新」，就能下载内核专用版。装好内核专用版之后，这个正式版可以删掉。")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panel(radius: 16)
     }
 
     /// 预发行强制更新锁的说明卡：锁着的时候顶替状态大卡。
@@ -1481,16 +1443,6 @@ struct ContentView: View {
             Text(state.updateStatus.isEmpty ? "当前版本 \(state.appVersionText)" : state.updateStatus)
                 .font(.system(size: 12))
                 .foregroundStyle(Color.secondaryText)
-            // 「内核专用更新」只在版本不对应时出现：正式版装在
-            // iOS 17/18 上才有这一行，26/27 和其他通道都不显示。
-            if GitHubUpdate.channel == .formal, state.editionMismatch {
-                Toggle(isOn: $state.checkKernelUpdates) {
-                    Text("内核专用更新")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.primaryText)
-                }
-                .tint(Color.accentCyan)
-            }
             if let progress = state.downloadProgress {
                 VStack(alignment: .leading, spacing: 4) {
                     ProgressView(value: progress)

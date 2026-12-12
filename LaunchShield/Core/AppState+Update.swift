@@ -125,7 +125,7 @@ extension AppState {
     }
 
     func checkUpdateOnLaunch(completion: @escaping () -> Void = {}) {
-        GitHubUpdate.fetchLatestForUpdate(includeKernel: checkKernelUpdates) { [weak self] info, _ in
+        GitHubUpdate.fetchLatest { [weak self] info, _ in
             guard let self else { completion(); return }
             defer { completion() }
             guard let info else { return }
@@ -155,7 +155,7 @@ extension AppState {
         availableDownloadSize = 0
         availableDownloadDigest = ""
         downloadedIPA = nil
-        GitHubUpdate.fetchLatestForUpdate(includeKernel: checkKernelUpdates) { [weak self] info, message in
+        GitHubUpdate.fetchLatest { [weak self] info, message in
             guard let self = self else { return }
             guard let info else {
                 self.updateStatus = "检查失败"
