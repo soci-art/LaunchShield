@@ -96,6 +96,10 @@ final class Channel {
 
     /// 启动内核链，通常阻塞 1–3 分钟；调用方放到后台。
     func startKernel() -> Bool { raw.startKernel() }
+    /// 刚重启完的冷却秒数；0 表示现在可以启动。
+    var kernelBootWaitSeconds: Int { raw.kernelBootWaitSeconds }
+    /// 内核链生效后补读上次会话的 panic 报告。
+    func logRecentKernelPanics() { raw.logRecentKernelPanics() }
 
     func invalidateContainers() {
         raw.invalidateContainers()

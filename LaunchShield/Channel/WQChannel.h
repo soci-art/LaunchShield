@@ -101,6 +101,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL kernelFailed;
 /// 启动内核链，通常阻塞 1–3 分钟；失败时应用可能重启。同步，放后台跑。
 - (BOOL)startKernel;
+/// 刚重启完的冷却秒数；0 表示现在可以启动。
+@property (nonatomic, readonly) NSInteger kernelBootWaitSeconds;
+/// 内核链生效后补读上次会话的 panic 报告（沙盒放开之前读不到）。
+- (void)logRecentKernelPanics;
 /// 丢掉内存里的应用/共享组容器列表，下次查询重新枚举。
 - (void)invalidateContainers;
 /// 放掉所有 MCM 容器租约（长任务分批之间、进后台前调用）。

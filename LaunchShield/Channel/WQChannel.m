@@ -311,6 +311,16 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     return wq_kernel_start();
 }
 
+- (NSInteger)kernelBootWaitSeconds
+{
+    return wq_kernel_supported() ? (NSInteger)wq_kernel_boot_wait_seconds() : 0;
+}
+
+- (void)logRecentKernelPanics
+{
+    wq_kernel_log_recent_panics();
+}
+
 - (void)resetRoute
 {
     wq_route_reset();

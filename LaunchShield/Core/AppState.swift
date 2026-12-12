@@ -227,6 +227,8 @@ final class AppState: ObservableObject {
     private var diagnosisInFlight = false
     /// 每次诊断的编号：超时或换代之后，旧结果不再写回界面。
     private var diagnosisToken = 0
+    /// panic 报告每个进程只补读一次。
+    private var kernelPanicsLogged = false
     /// 诊断走自己的并发队列，不占 work 那条串行队列：一次握手卡住时，
     /// 后面的重试还排得上队（串行队列会把重试一起堵死）。
     private static let diagnosisQueue =
@@ -918,6 +920,10 @@ final class AppState: ObservableObject {
                     self.log("通道「\(AppState.channelTitle(choice))」未就绪：\(result.detail)", .warning)
                 }
                 guard result.passed else { return }
+                if choice == "kernel", !self.kernelPanicsLogged {
+                    self.kernelPanicsLogged = true
+                    self.channel.logRecentKernelPanics()
+                }
                 self.refreshTargetPath()
                 if self.forceLocked {
                     self.startupWorkDeferred = true
@@ -939,16 +945,39 @@ final class AppState: ObservableObject {
             alertText = "内核正在启动中，等它跑完再看结果。"
             return
         }
+        if channel.kernelActive {
+            alertText = "内核链已经生效了，直接点「可用性诊断」就行。"
+            return
+        }
+        // 刚重启完就点：不是故障，是设备还没缓过来，等冷却过了再点。
+        let wait = channel.kernelBootWaitSeconds
+        if wait > 0 {
+            log("kernel：刚重启 \(wait) 秒后才能启动，这次没有执行", .warning)
+            alertText = "手机刚重启完，内核链要等 \(wait) 秒再启动。上一轮留下的内存和套接字还没回收完，"
+                + "这时候点大概率会立刻再重启一次——这不是故障，等一会儿就好。"
+            return
+        }
         isBusy = true
-        busyText = "正在启动内核，可能要 1–3 分钟…"
-        log("kernel：开始启动内核链", .notice)
+        busyText = "正在启动内核，可能要 1–3 分钟，请留在前台…"
+        log("kernel：开始启动，通常 1–3 分钟", .notice)
         work.async {
             let ok = self.channel.startKernel()
             DispatchQueue.main.async {
                 self.isBusy = false
                 self.busyText = ""
-                self.log(ok ? "kernel：内核链已生效" : "kernel：内核链启动失败",
-                         ok ? .success : .warning)
+                guard ok else {
+                    self.channelReady = false
+                    let wait = self.channel.kernelBootWaitSeconds
+                    self.log("kernel：这次没起来（这类链路是概率性的，失败时多半伴随一次重启）", .warning)
+                    self.alertText = wait > 0
+                        ? "这次内核链没起来——不是 bug。这类链路本身是概率性的，失败时手机会重启一次。"
+                            + "现在刚重启完，请再等 \(wait) 秒，然后重新打开应用点一次「启动内核」。"
+                        : "这次内核链没起来——不是 bug。这类链路是概率性的，大约一半能成功；"
+                            + "重启后等两分钟，重新打开应用再点一次，通常第二次就能过。"
+                    return
+                }
+                self.log("kernel：内核链已生效，沙盒已放开", .success)
+                self.channel.logRecentKernelPanics()
                 self.runChannelDiagnosis()
             }
         }
