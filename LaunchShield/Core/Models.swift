@@ -74,6 +74,14 @@ struct LaunchHackCandidate: Codable, Identifiable, Hashable {
     let evidence: [String]
     var mediaDetails: String? = nil
     var previewData: Data? = nil
+    /// 广告配置文件候选才有：命中的信号标签（如「文件名含 splash」）。
+    /// 旧落盘没有这个字段，可选带默认、解码兼容。
+    var configSignals: [String]? = nil
+    /// 广告配置文件的键名结构预览：只含键名，值一律打码。
+    var configKeyStructure: String? = nil
+
+    /// 是不是经 LaunchHack 配置识别流程标记的广告配置文件。
+    var isConfigCandidate: Bool { configSignals != nil }
 
     var id: String {
         let owner = bundleID ?? "unowned"
@@ -91,6 +99,37 @@ struct LaunchHackCandidate: Codable, Identifiable, Hashable {
         case .video: return "视频"
         case .other: return "配置或其他文件"
         }
+    }
+}
+
+/// 广告配置文件清完之后留下的合法空内容：.json 写 {}、.plist 写
+/// 空 plist，再冻结。清成 0 字节等于给应用一个损坏文件，解析报错
+/// 可能闪退或触发重新拉配置；合法空内容读出来是「配置为空」，
+/// 走正常流程。图片视频不走这里，照旧清零。
+enum EmptyConfigPayload {
+    static let jsonData = Data("{}".utf8)
+    static let plistData: Data = {
+        (try? PropertyListSerialization.data(fromPropertyList: [String: Any](),
+                                             format: .xml, options: 0)) ?? Data()
+    }()
+
+    /// 这个路径清完该写什么；不是 json/plist 回 nil（照旧清零）。
+    static func data(for path: String) -> Data? {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "json": return jsonData
+        case "plist": return plistData.isEmpty ? nil : plistData
+        default: return nil
+        }
+    }
+
+    static func isConfigPath(_ path: String) -> Bool { data(for: path) != nil }
+
+    /// 文件现在是不是已经是合法空配置（大小对上且内容逐字节一致）。
+    /// 只在大小与 payload 完全一致时才读文件核对，平时零开销。
+    static func isAlreadyEmpty(path: String, size: UInt64, channel: Channel) -> Bool {
+        guard let payload = data(for: path), size == UInt64(payload.count) else { return false }
+        guard let current = try? channel.read(path, maxBytes: payload.count + 1) else { return false }
+        return current == payload
     }
 }
 

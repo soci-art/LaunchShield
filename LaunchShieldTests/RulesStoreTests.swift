@@ -108,4 +108,82 @@ final class RulesStoreTests: XCTestCase {
         XCTAssertFalse(RulesStore.templateMatches("Library/*/Cache", directory: "Library/a/b/Cache"))
         XCTAssertFalse(RulesStore.templateMatches("Library/*/Cache", directory: "Other/abc/Cache"))
     }
+
+    // MARK: - 清单口径
+
+    /// 数据库文件不该进任何待处理清单：它们会被应用常驻打开，清零必然
+    /// 撞「暂时不可用」，也不是广告素材。以前靠清零那一步再挡，结果清单
+    /// 里看得见、点下去清不掉。这里把「出清单就过滤」钉住。
+    func testDatabaseFilesAreNotListableTargets() {
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.db"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/index.sqlite"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/index.sqlite3"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.db-wal"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.db-shm"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.DB-JOURNAL"))
+    }
+
+    /// 广告素材本身照旧进清单，别把过滤写成误杀。
+    func testMediaAndConfigFilesAreStillListable() {
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/splash.png"))
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/splash.mp4"))
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/splash_ad.json"))
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/csj/CSJsplash_CN.plist"))
+    }
+}
+
+/// LaunchHack 广告配置文件识别：信号门槛决定纯应用设置进不进
+/// 候选卡片，空 payload 决定清完留什么。两处都钉住断言。
+final class LaunchHackConfigTests: XCTestCase {
+
+    func testSplashConfigWithAdKeysAndMaterialURLIsCandidate() {
+        let json = Data(#"{"splash_ad":{"image_url":"https://example.com/a.jpg","click_url":"https://example.com/"}}"#.utf8)
+        let result = LaunchHackContentAnalyzer.assessConfig(
+            relativePath: "Library/Caches/AdSDK/splash_config.json",
+            data: json, inKnownAdDirectory: false)
+        XCTAssertNotNil(result)
+        XCTAssertTrue(result?.signals.contains("文件名含 splash") ?? false)
+        XCTAssertTrue(result?.signals.contains("含广告素材 URL") ?? false)
+        // 键名结构只含键名，值一律打码，原文 URL 不能漏出来。
+        XCTAssertTrue(result?.keyStructure.contains("image_url") ?? false)
+        XCTAssertFalse(result?.keyStructure.contains("example.com") ?? true)
+    }
+
+    func testPlainAppSettingsAreNotCandidates() {
+        let json = Data(#"{"theme":"dark","language":"zh","fontSize":14}"#.utf8)
+        XCTAssertNil(LaunchHackContentAnalyzer.assessConfig(
+            relativePath: "Documents/settings.json",
+            data: json, inKnownAdDirectory: false))
+    }
+
+    func testFilenameAloneIsNotEnough() {
+        let json = Data(#"{"enabled":true}"#.utf8)
+        XCTAssertNil(LaunchHackContentAnalyzer.assessConfig(
+            relativePath: "Documents/splash.json",
+            data: json, inKnownAdDirectory: false))
+    }
+
+    func testExactKnownConfigNameIsCandidate() {
+        let json = Data(#"{"enabled":true}"#.utf8)
+        XCTAssertNotNil(LaunchHackContentAnalyzer.assessConfig(
+            relativePath: "Documents/splash_ad.json",
+            data: json, inKnownAdDirectory: false))
+    }
+
+    func testUnparseableConfigIsSkipped() {
+        XCTAssertNil(LaunchHackContentAnalyzer.assessConfig(
+            relativePath: "Documents/splash_ad.json",
+            data: Data("not json".utf8), inKnownAdDirectory: false))
+    }
+
+    func testEmptyPayloadsAreValidDocuments() {
+        XCTAssertEqual(EmptyConfigPayload.data(for: "a/b.json"), Data("{}".utf8))
+        let plist = EmptyConfigPayload.data(for: "a/b.plist")
+        XCTAssertNotNil(plist)
+        let parsed = plist.flatMap {
+            try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil)
+        }
+        XCTAssertTrue((parsed as? [String: Any])?.isEmpty ?? false)
+        XCTAssertNil(EmptyConfigPayload.data(for: "a/b.png"))
+    }
 }

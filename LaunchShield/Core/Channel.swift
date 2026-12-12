@@ -399,6 +399,23 @@ final class Channel {
     }
 
 
+    /// 广告配置文件清除：把内容换成合法空 payload（{} / 空 plist），
+    /// 不截成 0 字节。原生 writeData 没有带版本校验的入口，这里先按
+    /// truncate(matching:) 同口径核对文件身份（device+inode），写完
+    /// 再读回逐字节核对，写错文件或写一半都会被发现。
+    func replaceWithPayload(_ path: String, data: Data, matching sourceVersion: ChannelFileVersion?) throws {
+        guard let sourceVersion else { throw ChannelFailure("缺少文件身份记录，已取消去除") }
+        let currentVersion = try fileVersion(path)
+        guard currentVersion.isSameObject(as: sourceVersion) else {
+            throw ChannelFailure("目标文件已被替换，已取消去除")
+        }
+        try write(path, data: data)
+        let written = try read(path, maxBytes: data.count + 1)
+        guard written == data else {
+            throw ChannelFailure("空配置写入后校验不一致，已取消去除")
+        }
+    }
+
     func restore(path: String, from localPath: String) throws {
         // Legacy unconditional path retained for rollback of a failed restore transaction.
         let op = raw.fileExists(path)
