@@ -108,4 +108,26 @@ final class RulesStoreTests: XCTestCase {
         XCTAssertFalse(RulesStore.templateMatches("Library/*/Cache", directory: "Library/a/b/Cache"))
         XCTAssertFalse(RulesStore.templateMatches("Library/*/Cache", directory: "Other/abc/Cache"))
     }
+
+    // MARK: - 清单口径
+
+    /// 数据库文件不该进任何待处理清单：它们会被应用常驻打开，清零必然
+    /// 撞「暂时不可用」，也不是广告素材。以前靠清零那一步再挡，结果清单
+    /// 里看得见、点下去清不掉。这里把「出清单就过滤」钉住。
+    func testDatabaseFilesAreNotListableTargets() {
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.db"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/index.sqlite"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/index.sqlite3"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.db-wal"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.db-shm"))
+        XCTAssertFalse(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/Tracker.DB-JOURNAL"))
+    }
+
+    /// 广告素材本身照旧进清单，别把过滤写成误杀。
+    func testMediaAndConfigFilesAreStillListable() {
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/splash.png"))
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/splash.mp4"))
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/ad/splash_ad.json"))
+        XCTAssertTrue(LocalADBlockRule.isListableTarget(relativePath: "Library/Caches/csj/CSJsplash_CN.plist"))
+    }
 }

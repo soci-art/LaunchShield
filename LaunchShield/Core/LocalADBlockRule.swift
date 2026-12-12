@@ -482,6 +482,15 @@ enum LocalADBlockRule {
 
     // MARK: - Clear list
 
+    /// 清单里只放真能处理的东西。SQLite 库（含 -wal/-shm/journal）会被应用
+    /// 常驻打开，清零多半撞「暂时不可用」，本身也不是广告素材，守护补扫和
+    /// 清零那一步本来就会跳过它们——以前是在清零时才挡，结果它们在清单里
+    /// 看得见、点下去清不掉，还白占一条失败记录。改在出清单这一层就过滤。
+    /// 内部可见（非 private）是为了让单元测试能直接断言口径（审查第 7 条）。
+    static func isListableTarget(relativePath: String) -> Bool {
+        !DatabaseFile.matches(relativePath: relativePath)
+    }
+
     /// 扫一个应用的容器：软件自营只对百度网盘推导（传 splash），
     /// 第三方 SDK 分组对任何应用都一样适用（传该应用的归属信息即可）。
     static func targets(container: String, channel: Channel, splash: SplashResolution?,
@@ -493,9 +502,11 @@ enum LocalADBlockRule {
 
         func append(_ item: FileItem, group: String, note: String) {
             guard !item.isSymlink, !item.isDirectory, !seen.contains(item.path) else { return }
+            let relative = relativePath(container: container, path: item.path)
+            guard isListableTarget(relativePath: relative) else { return }
             seen.insert(item.path)
             result.append(TargetFile(path: item.path,
-                                     relativePath: relativePath(container: container, path: item.path),
+                                     relativePath: relative,
                                      group: group,
                                      note: note,
                                      size: item.size,
@@ -554,8 +565,10 @@ enum LocalADBlockRule {
                     let root = container + "/" + instance
                     for item in files(below: root, channel: channel, depth: 0, limit: 4000, onVisit: onVisit) {
                         guard !item.isSymlink, !item.isDirectory, seen.insert(item.path).inserted else { continue }
+                        let relative = relativePath(container: container, path: item.path)
+                        guard isListableTarget(relativePath: relative) else { continue }
                         result.append(TargetFile(path: item.path,
-                                                 relativePath: relativePath(container: container, path: item.path),
+                                                 relativePath: relative,
                                                  group: group.group,
                                                  note: "模板命中，待确认",
                                                  size: item.size,
@@ -604,8 +617,10 @@ enum LocalADBlockRule {
                     guard !items.isEmpty, fingerprintMatches(fingerprint, items: items) else { continue }
                     for item in items {
                         guard !item.isSymlink, !item.isDirectory, seen.insert(item.path).inserted else { continue }
+                        let relative = relativePath(container: container, path: item.path)
+                        guard isListableTarget(relativePath: relative) else { continue }
                         result.append(TargetFile(path: item.path,
-                                                 relativePath: relativePath(container: container, path: item.path),
+                                                 relativePath: relative,
                                                  group: group.group,
                                                  note: "指纹命中，待确认",
                                                  size: item.size,
@@ -726,6 +741,7 @@ enum LocalADBlockRule {
         var matched = Set<String>()
         func consider(_ item: FileItem) {
             guard !item.isSymlink, !item.isDirectory, !seenPaths.contains(item.path) else { return }
+            guard isListableTarget(relativePath: relativePath(container: container, path: item.path)) else { return }
             let stem = (item.name as NSString).deletingPathExtension.lowercased()
             guard let material = byStem[stem], let primary = material.candidateStems.first else { return }
             seenPaths.insert(item.path)
