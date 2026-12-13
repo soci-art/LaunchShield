@@ -43,6 +43,14 @@ enum RecipeEngine {
                                 size: 0,
                                 detail: frozen ? "0 字节，已冻结" : "0 字节")
         }
+        // json/plist 清完留的是合法空内容（{} / 空 plist），大小
+        // 不为 0，但那是清好的状态，不是复发。
+        if EmptyConfigPayload.isAlreadyEmpty(path: path, size: item.size, channel: channel) {
+            let frozen = channel.isImmutable(path)
+            return RecipeStatus(state: frozen ? .frozen : .normal,
+                                size: item.size,
+                                detail: frozen ? "已写空配置并冻结" : "已写空配置")
+        }
         return RecipeStatus(state: .recurred,
                             size: item.size,
                             detail: "又变成 \(Format.bytes(item.size)) 了")

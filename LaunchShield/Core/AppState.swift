@@ -127,6 +127,143 @@ enum LaunchHackContentAnalyzer {
         return LaunchHackContentEvidence(sourcePath: path, urls: urls, hasAdSignals: hasSignals)
     }
 
+    /// LaunchHack 广告配置文件候选的评估结果：信号标签给界面打
+    /// 小标签，键名结构只含键名、值打码，分数只用于排序与门槛。
+    struct ConfigAssessment {
+        let score: Int
+        let signals: [String]
+        let keyStructure: String
+    }
+
+    /// 判断一个小 json/plist 像不像广告配置文件。信号分四类：
+    /// 已知确切文件名、文件名广告词、键名广告字段、含广告素材
+    /// URL、位于已知广告目录。门槛 50 分——光文件名像不够，
+    /// 必须有内容或位置证据佐证，纯应用设置进不来。解析失败
+    /// （不是合法 json/plist、根不是字典/数组）直接回 nil。
+    static func assessConfig(relativePath: String, data: Data,
+                             inKnownAdDirectory: Bool) -> ConfigAssessment? {
+        let ext = (relativePath as NSString).pathExtension.lowercased()
+        let root: Any?
+        if ext == "json" {
+            root = try? JSONSerialization.jsonObject(with: data, options: [])
+        } else if ext == "plist" {
+            root = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        } else {
+            return nil
+        }
+        guard let root, root is [String: Any] || root is [Any] else { return nil }
+
+        var keys: [String] = []
+        collectKeys(root, depth: 0, into: &keys)
+        guard !keys.isEmpty else { return nil }
+
+        var score = 0
+        var signals: [String] = []
+        let fileName = (relativePath as NSString).lastPathComponent
+        let lowerName = fileName.lowercased()
+        if LocalADBlockRule.isExactAdConfigFile(name: fileName) {
+            score += 60
+            signals.append("已知开屏广告配置文件名")
+        } else if lowerName.contains("splash") {
+            score += 30
+            signals.append("文件名含 splash")
+        } else if lowerName.contains("launchad") || lowerName.contains("launch_ad") {
+            score += 30
+            signals.append("文件名含 launchad")
+        } else if ["ad_splash", "open_screen", "campaign", "promotion",
+                   "advert", "adcache", "ad_cache", "adsdk"].contains(where: { lowerName.contains($0) }) {
+            score += 30
+            signals.append("文件名含广告特征词")
+        } else if lowerName.split(whereSeparator: { "_-.".contains($0) }).contains("ad") {
+            score += 20
+            signals.append("文件名含 ad")
+        }
+
+        let lowerKeys = keys.map { $0.lowercased() }
+        if lowerKeys.contains(where: { $0.contains("splash") }) {
+            score += 30
+            signals.append("键名含 splash")
+        }
+        if lowerKeys.contains(where: { key in
+            key == "ad" || key.hasPrefix("ad_") || key.contains("_ad")
+                || key.contains("advert") || key.contains("adsdk")
+                || key.contains("adlist") || key.contains("ad_list")
+                || key.contains("campaign") || key.contains("promotion")
+        }) {
+            score += 30
+            signals.append("键名含 ad")
+        }
+
+        let strings = flattenStrings(root)
+        let urls = extractURLs(strings.joined(separator: "\n"))
+        let mediaExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp",
+                                            "heic", "mp4", "mov", "m4v"]
+        let hasAdMaterialURL = urls.contains { url in
+            let lower = url.lowercased()
+            let path = URLComponents(string: url)?.path ?? lower
+            let urlExt = (path as NSString).pathExtension.lowercased()
+            return mediaExtensions.contains(urlExt)
+                || ["splash", "advert", "adcache", "ad_cache", "adsdk",
+                    "pangolin", "gdt", "beizi", "admob"].contains { lower.contains($0) }
+        }
+        if hasAdMaterialURL {
+            score += 40
+            signals.append("含广告素材 URL")
+        }
+
+        if inKnownAdDirectory {
+            score += 30
+            signals.append("位于已知广告目录")
+        }
+
+        guard score >= 50 else { return nil }
+        return ConfigAssessment(score: min(score, 98), signals: signals,
+                                keyStructure: keyStructurePreview(root))
+    }
+
+    private static func collectKeys(_ value: Any, depth: Int, into keys: inout [String]) {
+        guard depth <= 4, keys.count < 200 else { return }
+        if let dictionary = value as? [String: Any] {
+            for key in dictionary.keys.sorted() {
+                keys.append(key)
+                collectKeys(dictionary[key] ?? NSNull(), depth: depth + 1, into: &keys)
+                if keys.count >= 200 { return }
+            }
+        } else if let array = value as? [Any] {
+            for element in array.prefix(8) {
+                collectKeys(element, depth: depth + 1, into: &keys)
+                if keys.count >= 200 { return }
+            }
+        }
+    }
+
+    /// 键名结构预览：只画键名和嵌套形状，值一律 •••。
+    /// 如 splash_ad: { image_url: •••, click_url: ••• }。
+    private static func keyStructurePreview(_ root: Any) -> String {
+        func render(_ value: Any, depth: Int) -> String {
+            if let dictionary = value as? [String: Any] {
+                if dictionary.isEmpty { return "{}" }
+                let keys = dictionary.keys.sorted()
+                let shown = keys.prefix(depth == 0 ? 6 : 4).map { key in
+                    depth < 2 && (dictionary[key] is [String: Any] || dictionary[key] is [Any])
+                        ? "\(key): \(render(dictionary[key] ?? NSNull(), depth: depth + 1))"
+                        : "\(key): •••"
+                }
+                let more = keys.count > shown.count ? ", …" : ""
+                return "{ " + shown.joined(separator: ", ") + more + " }"
+            }
+            if let array = value as? [Any] {
+                guard let first = array.first else { return "[ ]" }
+                return depth < 2 && (first is [String: Any] || first is [Any])
+                    ? "[ " + render(first, depth: depth + 1) + " ]"
+                    : "[ ••• ]"
+            }
+            return "•••"
+        }
+        let text = render(root, depth: 0)
+        return text.count > 240 ? String(text.prefix(240)) + "…" : text
+    }
+
     static func resourceMatchReasons(_ relativePath: String, evidence: LaunchHackContentEvidence) -> [String] {
         let name = ((relativePath as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
         guard !name.isEmpty else { return [] }
@@ -1273,7 +1410,9 @@ final class AppState: ObservableObject {
                                 score: candidate.score,
                                 evidence: candidate.evidence,
                                 mediaDetails: candidate.mediaDetails,
-                                previewData: nil)
+                                previewData: nil,
+                                configSignals: candidate.configSignals,
+                                configKeyStructure: candidate.configKeyStructure)
         }
         guard let data = try? JSONEncoder().encode(stored) else { return }
         try? data.write(to: launchHackFindingsURL, options: [.atomic])
@@ -1308,7 +1447,9 @@ final class AppState: ObservableObject {
                                 score: candidate.score,
                                 evidence: candidate.evidence,
                                 mediaDetails: candidate.mediaDetails,
-                                previewData: nil)
+                                previewData: nil,
+                                configSignals: candidate.configSignals,
+                                configKeyStructure: candidate.configKeyStructure)
         }
         guard let data = try? JSONEncoder().encode(stored) else { return }
         try? data.write(to: launchHackMarksURL, options: [.atomic])
@@ -1370,8 +1511,8 @@ final class AppState: ObservableObject {
     func removeLaunchHackMark(bundleID: String?, groupID: String?, relativePath: String) {
         let before = launchHackMarks.count
         launchHackMarks.removeAll {
-            $0.bundleID?.caseInsensitiveCompare(bundleID ?? "") == .orderedSame
-                && $0.groupID?.caseInsensitiveCompare(groupID ?? "") == .orderedSame
+            ($0.bundleID ?? "").caseInsensitiveCompare(bundleID ?? "") == .orderedSame
+                && ($0.groupID ?? "").caseInsensitiveCompare(groupID ?? "") == .orderedSame
                 && $0.relativePath == relativePath
         }
         guard launchHackMarks.count != before else { return }
@@ -2041,7 +2182,7 @@ final class AppState: ObservableObject {
                                                                                       onVisit: onVisit))
                 }
                 for file in templateFound {
-                    if file.size == 0, self.channel.isImmutable(file.path) {
+                    if self.isClearedAndFrozen(file) {
                         skippedFrozen += 1
                     } else {
                         allTemplateTargets.append(file)
@@ -2062,7 +2203,7 @@ final class AppState: ObservableObject {
                                                                                               onVisit: onVisit))
                 }
                 for file in fingerprintFound {
-                    if file.size == 0, self.channel.isImmutable(file.path) {
+                    if self.isClearedAndFrozen(file) {
                         skippedFrozen += 1
                     } else {
                         allTemplateTargets.append(file)
@@ -2085,7 +2226,7 @@ final class AppState: ObservableObject {
                 indexFound.removeAll { alreadyListed.contains($0.path) }
                 var indexAdded = 0
                 for file in indexFound {
-                    if file.size == 0, self.channel.isImmutable(file.path) {
+                    if self.isClearedAndFrozen(file) {
                         skippedFrozen += 1
                     } else {
                         allTemplateTargets.append(file)
@@ -2100,7 +2241,7 @@ final class AppState: ObservableObject {
                 // 识别计数仍按全量 found 算，攒指纹库的数据不失真。
                 self.log("诊断[扫描] \(info.name)（\(info.bundleID)）：固定规则命中 \(found.count) 个，模板/指纹/索引待确认 \(templateFound.count + fingerprintFound.count + indexAdded) 个")
                 for file in found {
-                    if file.size == 0, self.channel.isImmutable(file.path) {
+                    if self.isClearedAndFrozen(file) {
                         skippedFrozen += 1
                     } else {
                         allTargets.append(file)
@@ -2238,6 +2379,44 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 清除一个文件的内容：json/plist 写合法空内容（{} / 空
+    /// plist），其余截成 0 字节。调用方已备份并解冻，身份校验
+    /// 与原 truncate 口径一致。
+    func clearContents(path: String, relativePath: String,
+                       matching sourceVersion: ChannelFileVersion?,
+                       expectedMD5: String) throws {
+        if let payload = EmptyConfigPayload.data(for: relativePath) {
+            try channel.replaceWithPayload(path, data: payload, matching: sourceVersion)
+        } else {
+            try channel.truncate(path, matching: sourceVersion, expectedMD5: expectedMD5)
+        }
+    }
+
+    /// 极速模式版：清内容并冻结。普通文件走原生合并调用；
+    /// json/plist 写合法空内容后冻结并校验。调用方已解冻，
+    /// 失败时由调用方把原冻结状态恢复回去。
+    func clearAndFreezeContents(path: String, relativePath: String,
+                                matching sourceVersion: ChannelFileVersion?) throws {
+        if let payload = EmptyConfigPayload.data(for: relativePath) {
+            try channel.replaceWithPayload(path, data: payload, matching: sourceVersion)
+            try channel.setImmutable(path, true)
+            guard channel.isImmutable(path) else {
+                throw ChannelFailure("空配置已写入，但冻结状态未能确认")
+            }
+        } else {
+            try channel.clearAndFreeze(path, matching: sourceVersion)
+        }
+    }
+
+    /// 扫描去重口径：已经清完并且正冻着的文件不再列入待清清单。
+    /// 普通文件是 0 字节；json/plist 是合法空内容（大小不为 0）。
+    func isClearedAndFrozen(_ file: TargetFile) -> Bool {
+        guard channel.isImmutable(file.path) else { return false }
+        if file.size == 0 { return true }
+        return EmptyConfigPayload.isAlreadyEmpty(path: file.path,
+                                                 size: file.size, channel: channel)
+    }
+
     /// onlyGroup 不为空时只处理该组的待处理素材（LaunchHack 页内
     /// 「去除选中的广告」只处理用户标记的那组），主页扫描到的不动。
     private func performClear(onlyGroup: String? = nil) {
@@ -2360,7 +2539,7 @@ final class AppState: ObservableObject {
                         throw ChannelFailure("目标冻结状态在操作前发生变化，请重新扫描")
                     }
                     let size = current.size
-                    if size == 0 {
+                    if size == 0, !EmptyConfigPayload.isConfigPath(targetFile.relativePath) {
                         self.log("已经是 0 字节，跳过：\(targetFile.relativePath)", .info)
                     } else {
                         let ownerID = targetFile.bundleID.isEmpty ? LocalADBlockRule.dynamicSplashBundleID : targetFile.bundleID
@@ -2390,7 +2569,9 @@ final class AppState: ObservableObject {
                                     try self.channel.setImmutable(targetFile.path, false)
                                 }
                                 do {
-                                    try self.channel.clearAndFreeze(targetFile.path, matching: v)
+                                    try self.clearAndFreezeContents(path: targetFile.path,
+                                                                    relativePath: targetFile.relativePath,
+                                                                    matching: v)
                                 } catch {
                                     if wasImmutable {
                                         try? self.channel.setImmutable(targetFile.path, true)
@@ -2447,7 +2628,10 @@ final class AppState: ObservableObject {
                         stage = "截断"
                         let truncateStarted = Date().timeIntervalSince1970
                         if !useFastMode {
-                            try self.channel.truncate(targetFile.path, matching: record.sourceVersion, expectedMD5: record.md5)
+                            try self.clearContents(path: targetFile.path,
+                                                   relativePath: targetFile.relativePath,
+                                                   matching: record.sourceVersion,
+                                                   expectedMD5: record.md5)
                         }
                         timeTruncate += Date().timeIntervalSince1970 - truncateStarted
                         memAfterTruncate = memSample ? self.footprintMB() : 0
@@ -2455,7 +2639,9 @@ final class AppState: ObservableObject {
                             self.log("阶段样本：备份 +\(max(0, memAfterBackup - memBeforeBackup)) MB，登记 +\(max(0, memAfterRegister - memAfterBackup)) MB，截断 +\(max(0, memAfterTruncate - memAfterRegister)) MB", .info)
                         }
                         done += 1
-                        self.log("已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
+                        self.log(EmptyConfigPayload.isConfigPath(targetFile.relativePath)
+                                 ? "已写空配置：\(targetFile.relativePath)（原 \(Format.bytes(size))）"
+                                 : "已清零：\(targetFile.relativePath)（\(Format.bytes(size))）", .success)
                         memAfterClearLog = memSample ? self.footprintMB() : 0
                         // 清零过的都登记进守护名单，不再挑组：以前只有「软件自营」
                         // 才登记，优量汇、穿山甲这些清完不进名单、守护巡不到。
@@ -2482,7 +2668,8 @@ final class AppState: ObservableObject {
                         if !self.channel.isImmutable(targetFile.path) {
                             deferredFreeze.append(targetFile.path)
                         }
-                    } else if size > 0 || wasImmutable {
+                    } else if size > 0 || wasImmutable
+                                || EmptyConfigPayload.isConfigPath(targetFile.relativePath) {
                     // 清零后顺手把每个文件都冻上，广告就写不回这些文件了。
                     // 冻结失败不算清零失败，只记下来在总结里说明。
                     if self.channel.isImmutable(targetFile.path) {
@@ -3438,8 +3625,10 @@ DispatchQueue.main.async {
                           preWriteItem.size == record.originalSize else {
                         throw ChannelFailure("备份后目标文件状态发生变化，已取消去除")
                     }
-                    // truncate 在写入前会再核对身份和 MD5，这里不重复整文件读。
-                    try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: record.md5)
+                    // clearContents 在写入前会再核对身份，这里不重复整文件读；
+                    // json/plist 写合法空内容，其余截成 0 字节。
+                    try self.clearContents(path: full, relativePath: candidate.relativePath,
+                                           matching: record.sourceVersion, expectedMD5: record.md5)
                     var frozen = false
                     do {
                         self.freezePaceTick(&freezePace)
@@ -3749,6 +3938,7 @@ DispatchQueue.main.async {
                                    expectedSize: UInt64, expectedModifiedAt: Date,
                                    expectedMD5: String?,
                                    groupID: String? = nil,
+                                   isMarkedConfigCandidate: Bool = false,
                                    completion: ((Bool, String) -> Void)? = nil) {
         func report(_ success: Bool, _ message: String) {
             DispatchQueue.main.async {
@@ -3772,7 +3962,13 @@ DispatchQueue.main.async {
             report(false, channel.unavailableReason)
             return
         }
-        guard FileKind.of(relativePath) == .image || FileKind.of(relativePath) == .video else {
+        // 配置文件默认只作定位证据；唯一例外是经 LaunchHack 配置
+        // 识别流程、由用户亲手标记的广告配置候选（json/plist），
+        // 清除时写合法空内容再冻结。
+        let isConfigCandidate = isMarkedConfigCandidate
+            && EmptyConfigPayload.isConfigPath(relativePath)
+        guard FileKind.of(relativePath) == .image || FileKind.of(relativePath) == .video
+                || isConfigCandidate else {
             report(false, "配置文件只作为定位证据，不直接去除或冻结。请定位到它对应的图片/视频资源。")
             return
         }
@@ -3845,7 +4041,8 @@ DispatchQueue.main.async {
                 guard preWriteMD5.caseInsensitiveCompare(currentMD5) == .orderedSame else {
                     throw ChannelFailure("备份后目标文件内容发生变化，已取消去除")
                 }
-                try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: currentMD5)
+                try self.clearContents(path: full, relativePath: relativePath,
+                                       matching: record.sourceVersion, expectedMD5: currentMD5)
                 var frozen = false
                 var freezeFailure: String?
                 do {
@@ -4000,7 +4197,8 @@ DispatchQueue.main.async {
                     guard preWriteMD5.caseInsensitiveCompare(originalMD5) == .orderedSame else {
                         throw ChannelFailure("备份后目标文件内容发生变化，已取消重新去除")
                     }
-                    try self.channel.truncate(full, matching: originalVersion, expectedMD5: originalMD5)
+                    try self.clearContents(path: full, relativePath: recipe.relativePath,
+                                           matching: originalVersion, expectedMD5: originalMD5)
                     if wasImmutable {
                         try self.channel.setImmutable(full, true)
                         guard self.channel.isImmutable(full) else {
@@ -4378,7 +4576,8 @@ DispatchQueue.main.async {
                         guard let version = try? self.channel.fileVersion(full) else {
                             throw ChannelFailure("无法读取文件身份")
                         }
-                        try self.channel.clearAndFreeze(full, matching: version)
+                        try self.clearAndFreezeContents(path: full, relativePath: recipe.relativePath,
+                                                        matching: version)
                         done += 1
                         self.log("已重新去除并冻结复发文件：\(recipe.appName) · \(recipe.relativePath)", .success)
                     } catch {
@@ -4419,7 +4618,8 @@ DispatchQueue.main.async {
                         guard preWriteMD5.caseInsensitiveCompare(sourceMD5) == .orderedSame else {
                             throw ChannelFailure("备份后目标文件内容发生变化，已取消去除")
                         }
-                        try self.channel.truncate(full, matching: record.sourceVersion, expectedMD5: sourceMD5)
+                        try self.clearContents(path: full, relativePath: recipe.relativePath,
+                                               matching: record.sourceVersion, expectedMD5: sourceMD5)
                         try self.channel.setImmutable(full, true)
                         guard self.channel.isImmutable(full) else { throw ChannelFailure("文件已去除，但冻结状态未能确认") }
                     } catch {

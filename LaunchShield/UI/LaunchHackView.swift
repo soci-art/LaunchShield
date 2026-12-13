@@ -162,6 +162,89 @@ extension LaunchHackGalleryItem: Codable {
     }
 }
 
+/// 疑似广告配置文件候选：扫描时按信号挑出的小 json/plist，
+/// 卡片上给人看文件名、信号和键名结构（值打码），认准了标记。
+/// 落盘跟图片墙同一个会话文件。
+private struct LaunchHackConfigItem: Identifiable, Equatable, Codable {
+    let bundleID: String
+    let groupID: String?
+    let appName: String
+    let rootPath: String
+    let relativePath: String
+    let size: UInt64
+    let modifiedAt: Date
+    let score: Int
+    let signals: [String]
+    let keyStructure: String
+
+    var id: String { (groupID ?? "app") + "|" + relativePath }
+    /// 与 LaunchHackCandidate.id 同口径，拿它对标记收集。
+    var markID: String {
+        bundleID + "|" + (groupID.map { "group:" + $0 } ?? "app") + "|" + relativePath
+    }
+    var fileName: String { (relativePath as NSString).lastPathComponent }
+    var isJSON: Bool { (relativePath as NSString).pathExtension.lowercased() == "json" }
+}
+
+/// 信号小标签：一行放不下自动换行。
+private struct FlowBadges: View {
+    let signals: [String]
+
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            ForEach(signals, id: \.self) { signal in
+                Text(signal)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.accentCyan)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(Color.accentWash.opacity(0.12), in: Capsule())
+            }
+        }
+    }
+}
+
+/// 最小流式布局：从左到右排，超宽换行。
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth == .infinity ? x : maxWidth,
+                      height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
 /// 图片墙与标记的落盘形状：关页面、重开还在（Grace 2026-11-21
 /// 清单第 36 条）。只存当前目标应用这一轮的墙。
 private struct LaunchHackGallerySession: Codable {
@@ -170,6 +253,8 @@ private struct LaunchHackGallerySession: Codable {
     let confirmedIDs: [String]
     let smallSkipped: Int
     let status: String
+    /// 广告配置候选：旧落盘没有，可选带默认、解码兼容。
+    var configItems: [LaunchHackConfigItem]? = nil
 }
 
 /// 第 100 条：差分哈希（dHash）——把图缩成 9×8 灰度，相邻像素
@@ -550,6 +635,8 @@ private final class LaunchHackModel: ObservableObject {
     @Published var totalContainers = 0
     @Published var gallery: [LaunchHackGalleryItem] = []
     @Published var confirmedGalleryIDs: Set<String> = []
+    /// 疑似广告配置文件候选，素材墙下方单独一节展示。
+    @Published var configItems: [LaunchHackConfigItem] = []
     @Published var gallerySmallSkipped = 0
     @Published var status = "点「开始扫描」，把所选应用里的大图和动态素材列出来，认出哪个是广告就标记哪个。"
     /// 本轮扫描所属的目标应用；图片墙落盘与恢复按它对号。
@@ -570,9 +657,10 @@ private final class LaunchHackModel: ObservableObject {
         // 目标没变、且图片墙落盘还在（没被「清除扫描」清掉）就不动；
         // 落盘被清了说明用户真清过，内存里的墙也要跟着重置。
         let sessionFileExists = FileManager.default.fileExists(atPath: gallerySessionURL.path)
-        if newID == sessionTargetID && (gallery.isEmpty || sessionFileExists) { return }
+        if newID == sessionTargetID && ((gallery.isEmpty && configItems.isEmpty) || sessionFileExists) { return }
         gallery = []
         confirmedGalleryIDs = []
+        configItems = []
         gallerySmallSkipped = 0
         scanProgress = nil
         visitedFiles = 0
@@ -604,7 +692,8 @@ private final class LaunchHackModel: ObservableObject {
                                                items: gallery,
                                                confirmedIDs: Array(confirmedGalleryIDs),
                                                smallSkipped: gallerySmallSkipped,
-                                               status: status)
+                                               status: status,
+                                               configItems: configItems)
         guard let data = try? JSONEncoder().encode(session) else { return }
         try? data.write(to: gallerySessionURL, options: [.atomic])
     }
@@ -612,14 +701,15 @@ private final class LaunchHackModel: ObservableObject {
     /// 进页面时把上次的墙恢复出来（目标应用对得上才恢复），预览图
     /// 落盘时没存，后台按路径逐张重新解码补回。
     func restoreSessionIfNeeded(state: AppState) {
-        guard gallery.isEmpty, !isRunning else { return }
+        guard gallery.isEmpty, configItems.isEmpty, !isRunning else { return }
         guard state.launchHackTargetChosen, !state.launchHackTarget.bundleID.isEmpty else { return }
         guard let data = try? Data(contentsOf: gallerySessionURL),
               let session = try? JSONDecoder().decode(LaunchHackGallerySession.self, from: data),
               session.targetBundleID.caseInsensitiveCompare(state.launchHackTarget.bundleID) == .orderedSame,
-              !session.items.isEmpty else { return }
+              !session.items.isEmpty || !(session.configItems ?? []).isEmpty else { return }
         sessionTargetID = session.targetBundleID
         gallery = LaunchHackGalleryItem.sortedBySizeDescending(session.items)
+        configItems = session.configItems ?? []
         confirmedGalleryIDs = Set(session.confirmedIDs)
         gallerySmallSkipped = session.smallSkipped
         status = session.status
@@ -719,6 +809,7 @@ private final class LaunchHackModel: ObservableObject {
         candidates = []
         gallery = []
         confirmedGalleryIDs = []
+        configItems = []
         gallerySmallSkipped = 0
         visitedFiles = 0
         checkedMedia = 0
@@ -757,6 +848,7 @@ private final class LaunchHackModel: ObservableObject {
             var configEvidenceCount = 0
             var configURLCount = 0
             var galleryPool: [LaunchHackGalleryItem] = []
+            var configPool: [LaunchHackConfigItem] = []
             var dynamicPool: [LaunchHackGalleryItem] = []
             // 第 99 条：视频单独一摊，不再和动图/成套抢 dynamicPool
             // 的 30 个名额；视频自己也封顶 30 个（与原动态池同数，
@@ -847,6 +939,45 @@ private final class LaunchHackModel: ObservableObject {
                     configURLCount += evidence.urls.count
                 }
                 timeConfig += Date().timeIntervalSince1970 - configStartedAt
+
+                // 疑似广告配置文件候选：标准位置浅层（Documents、
+                // Caches、Application Support、tmp）与已知广告目录
+                // 里的小 json/plist，读内容按信号评分，够门槛才
+                // 上卡片给人认。每容器最多评估 160 个、读 8 MB。
+                let configCandidateStartedAt = Date().timeIntervalSince1970
+                var configEvaluated = 0
+                var configCandidateBytes: UInt64 = 0
+                for file in entry.work {
+                    if token.isCancelled { cancelled = true; break }
+                    if configEvaluated >= 160 || configCandidateBytes > 8 * 1024 * 1024 { break }
+                    let relative = relativeOf(file)
+                    let ext = (relative as NSString).pathExtension.lowercased()
+                    guard ext == "json" || ext == "plist",
+                          file.size > 0, file.size <= 512 * 1024 else { continue }
+                    let standardRoots = ["Documents/", "Library/Caches/",
+                                         "Library/Application Support/", "tmp/"]
+                    let shallow = standardRoots.contains { relative.hasPrefix($0) }
+                        && relative.split(separator: "/").count <= 5
+                    let inKnownAdDirectory = LocalADBlockRule.isInKnownAdDirectory(relativePath: relative)
+                    guard shallow || inKnownAdDirectory else { continue }
+                    // 已经清成合法空配置的没必要再认。
+                    if EmptyConfigPayload.isAlreadyEmpty(path: file.path, size: file.size,
+                                                         channel: channel) { continue }
+                    guard let data = try? channel.read(file.path, maxBytes: 512 * 1024) else { continue }
+                    configEvaluated += 1
+                    configCandidateBytes += UInt64(data.count)
+                    guard let assessment = LaunchHackContentAnalyzer.assessConfig(
+                        relativePath: relative, data: data,
+                        inKnownAdDirectory: inKnownAdDirectory) else { continue }
+                    configPool.append(LaunchHackConfigItem(
+                        bundleID: target.bundleID, groupID: target.groupID,
+                        appName: target.appName, rootPath: target.rootPath,
+                        relativePath: relative, size: file.size,
+                        modifiedAt: file.modified, score: assessment.score,
+                        signals: assessment.signals,
+                        keyStructure: assessment.keyStructure))
+                }
+                timeConfig += Date().timeIntervalSince1970 - configCandidateStartedAt
 
                 // 媒体判定：先看后缀，后缀认不出的再看文件内容
                 // （SDWebImage 的 .image、无后缀缓存靠内容才认得出，
@@ -1185,8 +1316,17 @@ private final class LaunchHackModel: ObservableObject {
                 return $0.modifiedAt > $1.modifiedAt
             }.prefix(500))
             let dynamicTotal = dynamicPool.count + videoPool.count
+            var seenConfigIDs = Set<String>()
+            let orderedConfigs = Array(configPool
+                .filter { seenConfigIDs.insert($0.id).inserted }
+                .sorted {
+                    if $0.score != $1.score { return $0.score > $1.score }
+                    return $0.modifiedAt > $1.modifiedAt
+                }
+                .prefix(30))
             DispatchQueue.main.async {
                 self.candidates = ordered
+                self.configItems = orderedConfigs
                 self.gallery = LaunchHackGalleryItem.sortedBySizeDescending(galleryPool + dynamicPool + videoPool)
                 self.gallerySmallSkipped = smallSkipped
                 self.visitedFiles = visited
@@ -1202,6 +1342,9 @@ private final class LaunchHackModel: ObservableObject {
                     statusText = "扫描完成：素材墙列出 \(galleryPool.count) 张大图、\(dynamicTotal) 项动态素材，点开认出广告就标记它。"
                 } else {
                     statusText = "扫描完成：素材墙列出 \(galleryPool.count) 张大图，点开认出广告图就标记它。"
+                }
+                if !orderedConfigs.isEmpty {
+                    statusText += "另有 \(orderedConfigs.count) 个疑似广告配置文件在素材墙下方，认准了标记它。"
                 }
                 self.status = statusText
                 self.persistSession()
@@ -1342,6 +1485,42 @@ private final class LaunchHackModel: ObservableObject {
         persistSession()
         onLog?("LaunchHack 已取消标记：\(item.relativePath)", .info)
     }
+
+    /// 用户亲手认出一个广告配置文件：走现成标记收集（落盘、
+    /// 同步主页素材清单），应用容器里的再存一条本地规则，
+    /// 以后扫描自动带上。清除时写合法空内容再冻结。
+    func confirmConfigItem(_ item: LaunchHackConfigItem, state: AppState) {
+        guard !state.launchHackMarks.contains(where: { $0.id == item.markID }) else { return }
+        let candidate = LaunchHackCandidate(
+            bundleID: item.bundleID, groupID: item.groupID, appName: item.appName,
+            relativePath: item.relativePath, size: item.size, modifiedAt: item.modifiedAt,
+            md5: nil,
+            isFrozen: state.channel.isImmutable(item.rootPath + "/" + item.relativePath),
+            score: 95,
+            evidence: ["[用户确认] 在疑似广告配置文件中亲手认出这个是广告配置",
+                       "[信号] " + item.signals.joined(separator: "、"),
+                       "[位置] \(item.relativePath)"],
+            mediaDetails: "广告配置文件",
+            previewData: nil,
+            configSignals: item.signals,
+            configKeyStructure: item.keyStructure)
+        state.addLaunchHackMark(candidate)
+        if item.groupID == nil {
+            _ = RulesStore.addLocalCandidate(bundleID: item.bundleID,
+                                             appName: item.appName,
+                                             relativePath: item.relativePath)
+        }
+        persistSession()
+        onLog?("LaunchHack 已标记广告配置：\(item.relativePath)", .success)
+    }
+
+    func unconfirmConfigItem(_ item: LaunchHackConfigItem, state: AppState) {
+        guard state.launchHackMarks.contains(where: { $0.id == item.markID }) else { return }
+        state.removeLaunchHackMark(bundleID: item.bundleID, groupID: item.groupID,
+                                   relativePath: item.relativePath)
+        persistSession()
+        onLog?("LaunchHack 已取消标记广告配置：\(item.relativePath)", .info)
+    }
 }
 
 struct LaunchHackView: View {
@@ -1369,6 +1548,7 @@ struct LaunchHackView: View {
                     summaryPanel
                     scanPanel
                     gallerySection
+                    configSection
                 }
                 .padding(16)
                 .frame(maxWidth: 620)
@@ -1691,6 +1871,87 @@ struct LaunchHackView: View {
                 .padding(15).panel()
             }
         }
+    }
+
+    /// 疑似广告配置文件：素材墙下方单独一节。卡片给文件名、
+    /// 位置、命中信号和键名结构（值打码），整卡可点切换标记；
+    /// 标记后同步到主页素材清单，清除时写合法空内容再冻结。
+    private var configSection: some View {
+        Group {
+            if !model.configItems.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("疑似广告配置文件").font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.primaryText)
+                        Spacer()
+                        Text("\(model.configItems.count) 项")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.secondaryText)
+                    }
+                    ForEach(model.configItems) { item in
+                        configCard(item)
+                    }
+                }
+                .padding(15).panel()
+            }
+        }
+    }
+
+    private func configCard(_ item: LaunchHackConfigItem) -> some View {
+        let marked = state.launchHackMarks.contains { $0.id == item.markID }
+        return Button {
+            if marked {
+                model.unconfirmConfigItem(item, state: state)
+            } else {
+                model.confirmConfigItem(item, state: state)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: item.isJSON ? "curlybraces" : "list.bullet.rectangle")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.accentCoral)
+                        .frame(width: 32, height: 32)
+                        .background(Color.accentCoral.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 9))
+                    Text(item.fileName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primaryText)
+                        .lineLimit(1)
+                    Spacer()
+                    if marked {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Color.accentCyan)
+                    }
+                }
+                Text("\(item.relativePath) · \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
+                    .font(.system(size: 11)).foregroundStyle(Color.secondaryText)
+                    .lineLimit(2)
+                FlowBadges(signals: item.signals)
+                Text(item.keyStructure)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color.primaryText.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.secondaryText.opacity(0.08),
+                                in: RoundedRectangle(cornerRadius: 10))
+                Text(marked ? "已标记为广告配置" : "就是它，标记为广告配置")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(marked ? Color.white : Color.accentCyan)
+                    .frame(maxWidth: .infinity).frame(height: 44)
+                    .background(marked ? Color.accentCyan : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.accentCyan, lineWidth: marked ? 0 : 1.5))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.appBackground, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16)
+                .stroke(marked ? Color.accentCyan : Color.primaryText.opacity(0.08),
+                        lineWidth: marked ? 2 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
     }
 
     /// 格子左下角的种类角标：视频带时长，动图就写「动图」。
