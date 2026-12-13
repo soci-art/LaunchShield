@@ -52,13 +52,13 @@ struct ContentView: View {
                         } else {
                             heroCard
                         }
+                        fullScanCards
+                            .disabled(state.featureLocked)
+                            .opacity(state.featureLocked ? 0.45 : 1)
                         targetCard
                             .disabled(state.featureLocked)
                             .opacity(state.featureLocked ? 0.45 : 1)
                         fastModeToggle
-                            .disabled(state.featureLocked)
-                            .opacity(state.featureLocked ? 0.45 : 1)
-                        fullScanCards
                             .disabled(state.featureLocked)
                             .opacity(state.featureLocked ? 0.45 : 1)
                         flowSection
