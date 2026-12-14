@@ -265,12 +265,9 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     switch (kind) {
         case WQChannelAuto: return YES;
         case WQChannelKernel: return wq_kernel_supported();
-        case WQChannelHotd0g: {
-            NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
-            if (v.majorVersion < 15) return NO;
-            if (v.majorVersion < 27) return YES;
-            return v.majorVersion == 27 && v.minorVersion <= 3;
-        }
+        case WQChannelHotd0g:
+            // 只有下限：15.0 及以上都放行，能不能通由运行时探针决定。
+            return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15;
         case WQChannelBadQuery: {
             NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
             if (v.majorVersion != 26) return NO;
