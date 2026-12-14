@@ -7,7 +7,7 @@
 //    kernel       iOS 17.0-18.7.1, the kernel chain, no App Group
 //    worse_query  iOS 26.0-26.7.2 / 27.0-27.3 beta 1, needs an App Group
 //    bad_query    iOS 26.0-26.6.1, no App Group
-//    hotd0g       iOS 15.0-27.3, no App Group, needs a runtime probe
+//    hotd0g       iOS 15.0 and up, no App Group, needs a runtime probe
 //
 //  The user picks one; a channel that cannot work on this device reports why,
 //  and the app treats the channel as ready only after the availability
@@ -94,15 +94,12 @@ static BOOL wq_route_version_supports_bad_query(void)
     return v.minorVersion < 6 || (v.minorVersion == 6 && v.patchVersion <= 1);
 }
 
-// hotd0g: upstream reports iOS 15.0 through 27.3 (RC). Anything newer fails
-// closed; the runtime probe decides whether the escape actually runs.
+// hotd0g: iOS 15.0 and up — no upper bound. The 27.3 release was confirmed
+// still vulnerable (the 27.3 cap came from the upstream RC note, not from a
+// fix); the runtime probe decides whether the escape actually runs.
 static BOOL wq_route_version_supports_hotd0g(void)
 {
-    NSOperatingSystemVersion v = wq_route_version();
-    if (v.majorVersion < 15) return NO;
-    if (v.majorVersion < 27) return YES;
-    if (v.majorVersion == 27) return v.minorVersion <= 3;
-    return NO;
+    return wq_route_version().majorVersion >= 15;
 }
 
 NSString *wq_route_sign_method(void)
@@ -299,7 +296,7 @@ NSString *wq_route_detail(void)
             return wq_app_group_error() ?: @"当前进程没有可用的 App Group；请检查实际签名 entitlements。";
         case WQRouteStateUnsupported:
             if (wq_route_selected_channel() == WQChannelHotd0g) {
-                return [NSString stringWithFormat:@"hotd0g 不支持这个系统版本（iOS %@%@）；上游支持 iOS 15.0–27.3。", version,
+                return [NSString stringWithFormat:@"hotd0g 需要 iOS 15.0 及以上（当前 iOS %@%@）。", version,
                         build.length ? [NSString stringWithFormat:@"，构建 %@", build] : @""];
             }
             if (wq_route_selected_channel() == WQChannelKernel) {

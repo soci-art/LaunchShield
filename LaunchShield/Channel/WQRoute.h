@@ -6,7 +6,7 @@
 //
 //    worse_query  iOS 26.0-26.7.2 / 27.0-27.3 beta 1, needs a usable App Group
 //    bad_query    iOS 26.0-26.6.1, no App Group needed
-//    hotd0g       iOS 15.0-27.3, no App Group needed, needs a runtime probe.
+//    hotd0g       iOS 15.0 and up, no App Group needed, needs a runtime probe.
 //                 How the build is signed is recorded in the log for diagnosis;
 //                 a bundle id that differs from the certificate's App ID is not
 //                 a precondition — the 3.5.2(11) field run worked that way.

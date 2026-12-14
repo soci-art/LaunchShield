@@ -37,7 +37,7 @@ iOS 17/18 的内核链路（`WQKernel.h/.m`、`Channel/kexploit/`）原先只在
 通道出现。上游署名（YangJiii、FilzaSlop、Dopamine 等）沿用该分支的
 NOTICE.md，代码原样搬运，没有改动漏洞实现本身。
 
-## hotd0g 通道（iOS 15.0–27.3）
+## hotd0g 通道（iOS 15.0 及以上）
 
 - **hotd0g** — 作者 Simon Münch（lostfnm），<https://github.com/lostfnm/hotd0g>，GPL-3.0。
   `WQHotd0g.h` / `WQHotd0g.m` 取自该项目经 Drift 精简后的桥接层
