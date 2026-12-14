@@ -160,6 +160,30 @@ void wq_route_select_channel(WQChannelKind channel)
 
 #pragma mark - route computation
 
+// 自动通道的候选顺序：worse → bad → hotd0g → kernel。kernel 排最后：它不稳定，
+// 只作 iOS 17/18 的兜底（别处 wq_kernel_supported() 也是 NO）。
+static NSArray<NSNumber *> *wq_route_auto_order(void)
+{
+    return @[@(WQRouteStateWorse), @(WQRouteStateBad),
+             @(WQRouteStateHotd0g), @(WQRouteStateKernel)];
+}
+
+static BOOL wq_route_state_available(WQRouteState state)
+{
+    switch (state) {
+        case WQRouteStateWorse:
+            return wq_route_version_supports_worse_query() && wq_app_group() != nil;
+        case WQRouteStateBad:
+            return wq_route_version_supports_bad_query();
+        case WQRouteStateHotd0g:
+            return wq_route_version_supports_hotd0g();
+        case WQRouteStateKernel:
+            return wq_kernel_supported();
+        default:
+            return NO;
+    }
+}
+
 static WQRouteState wq_route_compute_for(WQChannelKind channel)
 {
     switch (channel) {
@@ -179,11 +203,12 @@ static WQRouteState wq_route_compute_for(WQChannelKind channel)
         case WQChannelAuto:
             break;
     }
-    // Automatic: the most proven channel on this device wins.
-    if (wq_route_version_supports_worse_query() && wq_app_group() != nil) return WQRouteStateWorse;
-    if (wq_kernel_supported()) return WQRouteStateKernel;
-    if (wq_route_version_supports_hotd0g()) return WQRouteStateHotd0g;
-    if (wq_route_version_supports_bad_query()) return WQRouteStateBad;
+    // Automatic: the most proven channel first; kernel last — it is the
+    // least stable, and only serves as the iOS 17/18 fallback.
+    for (NSNumber *boxed in wq_route_auto_order()) {
+        WQRouteState candidate = (WQRouteState)boxed.integerValue;
+        if (wq_route_state_available(candidate)) return candidate;
+    }
     return WQRouteStateUnsupported;
 }
 
@@ -441,10 +466,8 @@ static BOOL wq_route_diagnose_kernel(NSString **detail)
     return YES;
 }
 
-BOOL wq_route_run_diagnosis(NSString **detail)
+static BOOL wq_route_diagnose_state(WQRouteState state, NSString **detail)
 {
-    WQChannelKind channel = wq_route_selected_channel();
-    WQRouteState state = wq_route_state();
     NSString *message = nil;
     BOOL ok = NO;
 
@@ -469,6 +492,60 @@ BOOL wq_route_run_diagnosis(NSString **detail)
             message = wq_route_detail();
             break;
     }
+
+    if (detail) *detail = message;
+    return ok;
+}
+
+BOOL wq_route_run_diagnosis(NSString **detail)
+{
+    WQChannelKind channel = wq_route_selected_channel();
+
+    if (channel == WQChannelAuto) {
+        // 自动：按 worse → bad → hotd0g → kernel 真跑一遍，第一个通过的就是
+        // 实际走的通道。kernel 排在最后，只作 iOS 17/18 的兜底。
+        NSMutableArray<NSString *> *failures = [NSMutableArray array];
+        WQRouteState firstState = WQRouteStateUnsupported;
+        for (NSNumber *boxed in wq_route_auto_order()) {
+            WQRouteState candidate = (WQRouteState)boxed.integerValue;
+            if (!wq_route_state_available(candidate)) continue;
+            if (firstState == WQRouteStateUnsupported) firstState = candidate;
+            // 诊断函数（worse/bad 的）要看当前 route 状态，先把它落到候选上。
+            gState = candidate;
+            gResolved = YES;
+            NSString *message = nil;
+            if (wq_route_diagnose_state(candidate, &message)) {
+                gDiagnosis = WQChannelDiagnosisPassed;
+                gDiagnosisDetail = message.length ? message : @"可用";
+                wq_log(@"channel diagnosis: auto (%@) -> passed · %@",
+                       wq_route_state_label(candidate), gDiagnosisDetail);
+                if (detail) *detail = gDiagnosisDetail;
+                return YES;
+            }
+            [failures addObject:[NSString stringWithFormat:@"%@：%@",
+                                 wq_route_state_label(candidate), message ?: @"未通过"]];
+        }
+        if (firstState == WQRouteStateUnsupported) {
+            gState = WQRouteStateUnsupported;
+            gResolved = YES;
+            gDiagnosis = WQChannelDiagnosisFailed;
+            gDiagnosisDetail = wq_route_detail();
+        } else {
+            gState = firstState;
+            gResolved = YES;
+            gDiagnosis = WQChannelDiagnosisFailed;
+            gDiagnosisDetail = failures.count
+                ? [NSString stringWithFormat:@"自动通道都没通过——%@", [failures componentsJoinedByString:@"；"]]
+                : @"没有可用的通道";
+        }
+        wq_log(@"channel diagnosis: auto -> failed · %@", gDiagnosisDetail);
+        if (detail) *detail = gDiagnosisDetail;
+        return NO;
+    }
+
+    WQRouteState state = wq_route_state();
+    NSString *message = nil;
+    BOOL ok = wq_route_diagnose_state(state, &message);
 
     gDiagnosis = ok ? WQChannelDiagnosisPassed : WQChannelDiagnosisFailed;
     gDiagnosisDetail = message.length ? message : (ok ? @"可用" : @"不可用");
