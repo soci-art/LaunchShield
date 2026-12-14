@@ -148,9 +148,10 @@ struct AppPickerView: View {
         }
         .appAlert(state)
         .onAppear {
-            // 打开选择页就强制刷一次：容器列表现在有 5 分钟缓存，
-            // 不强制的话，刚装/刚删的应用要等缓存过期才看得到。
-            state.refreshContainers(force: true)
+            // 列表刚刷过就复用，不再每次进选择页都强制全量重刷（那会清掉
+            // 容器/名称/扫描槽缓存并把整轮枚举重跑一遍，既慢又最吃内存）。
+            // 刚装的应用要马上看到时，用主页的「刷新」按钮强制刷新。
+            state.refreshContainersForPicker()
         }
     }
 

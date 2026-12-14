@@ -273,6 +273,18 @@ static NSString *wq_log_time_string(void)
     return [formatter stringFromDate:[NSDate date]];
 }
 
+// 内存里的日志同样有上限。WQLogMaximumBytes 之前只截磁盘文件，gLog 只增不减：
+// 一次拒权扫描就能刷上万行，几十轮就把进程撑到 jetsam。
+static void wq_log_trim_memory_locked(void)
+{
+    if (gLog.length <= WQLogMaximumBytes) return;
+    NSUInteger cut = gLog.length - WQLogMaximumBytes;
+    NSRange nl = [gLog rangeOfString:@"\n" options:0
+                             range:NSMakeRange(cut, MIN((NSUInteger)4096, gLog.length - cut))];
+    if (nl.location != NSNotFound) cut = NSMaxRange(nl);
+    [gLog deleteCharactersInRange:NSMakeRange(0, cut)];
+}
+
 void wq_log(NSString *format, ...)
 {
     wq_log_initialize();
@@ -296,6 +308,7 @@ void wq_log(NSString *format, ...)
         // Persist each complete timestamped line before releasing the log lock.
         wq_log_persist_line(timedLine);
     }
+    wq_log_trim_memory_locked();
     [gLogLock unlock];
 }
 
@@ -969,6 +982,10 @@ static NSMutableArray<NSString *> *gGrantOrder;   // oldest first
 // bounded working set and release the oldest; released paths are simply
 // granted again when they are next used.
 static const NSUInteger kMaxGrants = 192;
+// 失败负缓存：拒权环境下一次扫描会对同一批路径反复申请上千次，每次失败都记
+// 一行日志。同一路径失败后 15 秒内不再重试，也不再刷日志。
+static NSMutableDictionary<NSString *, NSNumber *> *gGrantFailedAt;
+static const NSTimeInterval kGrantFailureCooldown = 15.0;
 
 // Handles the hotd0g channel produced are released through the bridge, not by
 // sandbox_extension_release: keep them in their own set so a channel change
@@ -1115,6 +1132,7 @@ BOOL wq_grant(NSString *path)
     dispatch_once(&once, ^{
         gGrants = [NSMutableDictionary new];
         gGrantOrder = [NSMutableArray new];
+        gGrantFailedAt = [NSMutableDictionary new];
         gGrantLock = [NSRecursiveLock new];
     });
     NSString *key = wq_norm(path);
@@ -1125,6 +1143,14 @@ BOOL wq_grant(NSString *path)
         [gGrantOrder addObject:key];
         [gGrantLock unlock];
         return YES;
+    }
+    NSNumber *failedAt = gGrantFailedAt[key];
+    if (failedAt) {
+        if (NSDate.date.timeIntervalSinceReferenceDate - failedAt.doubleValue < kGrantFailureCooldown) {
+            [gGrantLock unlock];
+            return NO;
+        }
+        [gGrantFailedAt removeObjectForKey:key];
     }
     while (gGrantOrder.count >= kMaxGrants) {
         NSString *oldest = gGrantOrder.firstObject;
@@ -1143,11 +1169,13 @@ BOOL wq_grant(NSString *path)
     if (wq_route_is_kernel()) {
         if (!wq_kernel_active()) {
             wq_log(@"grant: kernel channel picked but the chain is not up yet (%@)", key);
+            gGrantFailedAt[key] = @(NSDate.date.timeIntervalSinceReferenceDate);
             [gGrantLock unlock];
             return NO;
         }
         if (!wq_grant_opens(key)) {
             wq_log(@"grant: kernel chain is up but %@ still does not open", key);
+            gGrantFailedAt[key] = @(NSDate.date.timeIntervalSinceReferenceDate);
             [gGrantLock unlock];
             return NO;
         }
@@ -1193,6 +1221,7 @@ BOOL wq_grant(NSString *path)
         if (![grant[@"ok"] boolValue] || hotHandle < 0) {
             NSString *reason = [grant[@"error"] isKindOfClass:NSString.class] ? grant[@"error"] : @"unknown";
             wq_log(@"grant: hotd0g failed for %@ (%@)", key, reason);
+            gGrantFailedAt[key] = @(NSDate.date.timeIntervalSinceReferenceDate);
             [gGrantLock unlock];
             return NO;
         }
@@ -1210,6 +1239,7 @@ BOOL wq_grant(NSString *path)
     if (!badQuery && lstat(key.fileSystemRepresentation, &st) != 0) {
         int error = errno;
         wq_log(@"grant: target does not exist or cannot be inspected %@ (errno=%d)", key, error);
+        gGrantFailedAt[key] = @(NSDate.date.timeIntervalSinceReferenceDate);
         [gGrantLock unlock];
         return NO;  // worse_query needs an existing target
     }
@@ -1273,7 +1303,10 @@ BOOL wq_grant(NSString *path)
         [gGrantOrder addObject:key];
         wq_token_store(key);
     }
-    if (handle < 0) wq_log(@"grant: failed for %@ (grant=%lld)", key, handle);
+    if (handle < 0) {
+        wq_log(@"grant: failed for %@ (grant=%lld)", key, handle);
+        gGrantFailedAt[key] = @(NSDate.date.timeIntervalSinceReferenceDate);
+    }
     [gGrantLock unlock];
     return handle >= 0;
 }
@@ -1299,6 +1332,7 @@ void wq_release_grants(void)
     }
     [gGrants removeAllObjects];
     [gGrantOrder removeAllObjects];
+    if (gGrantFailedAt) [gGrantFailedAt removeAllObjects];
     [lock unlock];
 }
 
