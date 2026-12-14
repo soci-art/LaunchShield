@@ -711,6 +711,8 @@ final class AppState: ObservableObject {
     @Published var fullScanPrompt: FullScanPrompt?
     @Published var fullScanProgress: (done: Int64, total: Int64)?
     @Published var didLoadContainers = false
+    /// 上一次容器列表刷新完成的时间：选择页据此决定要不要强制重刷。
+    private var lastContainerRefreshAt = Date.distantPast
     private var fullScanTotalIds: Int64 = 0
 
     private var didBootstrap = false
@@ -1577,6 +1579,7 @@ final class AppState: ObservableObject {
                 self.applyStoreGenres()
                 self.groupContainers = groups
                 self.didLoadContainers = true
+                self.lastContainerRefreshAt = Date()
                 self.log("诊断[容器] 刷新完成：应用容器 \(list.count) 个，共享组容器 \(groups.count) 个")
                 self.loadAppIconsIfNeeded()
                 if list.isEmpty {
@@ -1593,6 +1596,17 @@ final class AppState: ObservableObject {
                 for waiter in waiters { waiter() }
             }
         }
+    }
+
+    /// 选择页打开时调用：列表刚刷过（2 分钟内）就直接复用，不强制全量重刷。
+    /// 以前每次进选择页都 force：清掉容器缓存、应用名目录和共享扫描槽，
+    /// 重新解析 14 MB 的 .csstore、重走 LSApplicationWorkspace——每次都是一
+    /// 次完整重枚举，也是内存峰值最高的一下。要立刻看到刚装的 App 时，用
+    /// 主页上的「刷新」按钮强制刷新。
+    func refreshContainersForPicker() {
+        let age = Date().timeIntervalSince(lastContainerRefreshAt)
+        if didLoadContainers && age < 120 { return }
+        refreshContainers(force: true)
     }
 
     /// 第 86 条：容器列表到位后在后台取图标。缓存里有的先显示；
@@ -1621,6 +1635,7 @@ final class AppState: ObservableObject {
                 DispatchQueue.main.async { self.appIcons.merge(batch) { _, new in new } }
             }
             for info in targets {
+              autoreleasepool {
                 if let image = self.iconProvider.iconFromCache(bundleID: info.bundleID) {
                     iconBatch[info.bundleID] = image
                     if iconBatch.count >= 32 { flushIcons() }
@@ -1631,6 +1646,7 @@ final class AppState: ObservableObject {
                     || self.iconProvider.genreNeedsFetch(bundleID: info.bundleID) {
                     pending.append(info)
                 }
+              }
             }
             flushIcons()
             if !pending.isEmpty {
@@ -2152,6 +2168,7 @@ final class AppState: ObservableObject {
                 if filesVisited % 100 == 0 { reportScanProgress() }
             }
             for info in scanSet {
+              autoreleasepool {
                 currentName = info.name
                 reportScanProgress()
                 let isNetdisk = info.bundleID == LocalADBlockRule.dynamicSplashBundleID
@@ -2253,6 +2270,7 @@ final class AppState: ObservableObject {
                                                   unknownDirs: self.unknownDirectories(container: info.path)))
                 appsDone += 1
                 reportScanProgress()
+              }
             }
             DispatchQueue.main.async {
                 self.isBusy = false

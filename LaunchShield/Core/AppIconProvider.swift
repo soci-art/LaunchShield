@@ -246,13 +246,15 @@ final class AppIconProvider {
                     defer { group.leave() }
                     slots.wait()
                     defer { slots.signal() }
-                    guard let data = synchronousRequest(url: url),
-                          let image = UIImage(data: data) else { return }
-                    let small = Self.downscale(image)
-                    if let png = small.pngData() {
-                        try? png.write(to: iconFileURL(bid), options: .atomic)
+                    autoreleasepool {
+                        guard let data = synchronousRequest(url: url),
+                              let image = UIImage(data: data) else { return }
+                        let small = Self.downscale(image)
+                        if let png = small.pngData() {
+                            try? png.write(to: iconFileURL(bid), options: .atomic)
+                        }
+                        box.set(small, for: bid)
                     }
-                    box.set(small, for: bid)
                 }
             }
             group.wait()
