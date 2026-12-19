@@ -763,13 +763,14 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
     wq_load_display_names();
     NSArray<NSString *> *roots = @[@"/private/var/mobile/Containers/Data/Application",
                                    @"/private/var/mobile/Containers/Data/PluginKitPlugin"];
-    if (wq_route_is_bad_query() || wq_kernel_active()) {
-        // bad_query grants a folder in one query and the kernel chain has no
-        // sandbox left, so both roots can be listed directly. hotd0g is NOT
-        // listed directly: every container needs its own XPC grant there, and
-        // a full listing costs thousands of round trips (the app list never
-        // finishes). Its enumeration comes from the LaunchServices database
-        // below, which needs no filesystem access at all.
+    if (wq_kernel_active()) {
+        // Only the kernel chain has no sandbox left, so both roots can be
+        // listed directly. bad_query is NOT: like hotd0g it only gets tokens
+        // for paths inside a container (upstream: "/Data/Application/*"),
+        // never the container parent, so a direct listing of the parent
+        // always comes back empty (0.4.3(2) on iOS 26.2.1). Its enumeration
+        // comes from the LaunchServices database and the MCM identifier list
+        // below, which need no filesystem access at all.
         for (NSString *root in roots) {
             for (NSString *name in wq_list(root, NULL) ?: @[]) {
                 if (!name.length || [name hasPrefix:@"."]) continue;

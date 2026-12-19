@@ -359,12 +359,17 @@ static NSString *wq_route_foreign_container(void)
 static BOOL wq_route_diagnose_query(NSString **detail)
 {
     if (wq_route_is_bad_query()) {
-        int64_t handle = wq_route_bad_grant(NSHomeDirectory().fileSystemRepresentation);
-        if (handle < 0) {
-            *detail = [NSString stringWithFormat:@"bad_query 取不到沙盒扩展（返回 %lld）。这个系统版本可能已经被修掉了。", (long long)handle];
+        // 不能只看「自己的容器能拿到扩展」：那本来就是自己可以访问的，
+        // 0.4.3(2) 在 iOS 26.2.1 上因此误报就绪。走同一套真探针（别的
+        // 应用容器授权 + 列目录），不通过就让「自动」接着去试 hotd0g。
+        NSString *probeError = nil;
+        if (!wq_probe_channel(&probeError)) {
+            *detail = [NSString stringWithFormat:
+                @"bad_query 取不到其他应用容器的访问权（%@）。这个系统上这条路可能已经被堵了，换 hotd0g 通道试试。",
+                probeError ?: @"原因见诊断日志"];
             return NO;
         }
-        *detail = [NSString stringWithFormat:@"bad_query 可用：拿到了沙盒扩展（handle %lld）。", (long long)handle];
+        *detail = @"bad_query 可用：已取得其他应用容器的访问权。";
         return YES;
     }
 

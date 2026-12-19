@@ -20,6 +20,7 @@
 #import "WQAccessSafety.h"
 #import "WQLocalization.h"
 #import "WQRoute.h"
+#import "WQLaunchServices.h"
 #import <dlfcn.h>
 #import <CoreFoundation/CFByteOrder.h>
 #import <mach-o/loader.h>
@@ -1336,8 +1337,65 @@ void wq_release_grants(void)
     [lock unlock];
 }
 
+// bad_query 只给「容器里的路径」签发扩展（上游 README 写的可访问路径是
+// /var/mobile/Containers/Data/Application/*），容器父目录 /Data/Application
+// 本身拿不到。0.4.3(2) 在 iOS 26.2.1 上就是这样：自己的容器能拿到扩展，
+// 拿父目录做探针却一直报没权限。所以 bad_query 的探针换成一个真正的
+// 应用容器（别人的优先），要能授权 + 能列出才算可用。
+static NSString *wq_probe_bad_query_target(void)
+{
+    // Resolving costs one LaunchServices store read (~13 MB) and parse, and
+    // available is asked on every container refresh and every action, so keep
+    // the answer for a short while. A miss is cached for the same window too,
+    // otherwise an unmapped store would be re-parsed on every call.
+    static NSString *cached;
+    static NSTimeInterval cachedAt;
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = NSObject.new; });
+    @synchronized (lock) {
+        NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
+        if (now - cachedAt < 30.0) return cached;
+        cached = nil;
+        cachedAt = now;
+        NSString *own = NSHomeDirectory().stringByStandardizingPath;
+        NSString *store = wq_ls_store_path();
+        for (NSString *path in wq_ls_container_paths(store.length ? store : nil) ?: @[]) {
+            NSString *p = path.stringByStandardizingPath;
+            if (![p containsString:@"/Containers/Data/Application/"]) continue;
+            if ([p isEqualToString:own]) continue;
+            cached = p;
+            break;
+        }
+        return cached;
+    }
+}
+
 BOOL wq_probe_channel(NSString **errorText)
 {
+    if (wq_route_is_bad_query()) {
+        NSString *target = wq_probe_bad_query_target();
+        if (!target.length) {
+            if (errorText) *errorText = @"LaunchServices 数据库里没有找到可用来验证的其他应用容器";
+            return NO;
+        }
+        if (!wq_grant(target)) {
+            if (errorText) *errorText = @"bad_query 未能为应用容器签发访问令牌（详见诊断日志）";
+            return NO;
+        }
+        NSString *listError = nil;
+        NSArray<NSString *> *entries = wq_list(target, &listError);
+        if (!entries) {
+            if (errorText) *errorText = listError.length
+                ? [NSString stringWithFormat:@"已取得授权，但无法列出应用容器（%@）", listError]
+                : @"已取得授权，但无法列出应用容器";
+            return NO;
+        }
+        wq_log(@"route probe: bad_query granted and listed %@ (%lu entries)",
+               target, (unsigned long)entries.count);
+        return YES;
+    }
+
     // This is the same directory the file browser must enumerate. A successful
     // App Group lookup alone is insufficient: the active route must obtain a
     // token and then list the real app-data root. No files are created or modified.
