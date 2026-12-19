@@ -170,6 +170,13 @@ static const WQLSLayout kWQLSLayouts[] = {
     // Alias table for container paths at +0x60; String refs remain separate.
     { "26.1", 0x238, 0x0c, 0x60, 0x64, 0x6c, 0x00, 0x0ec, 0x0c, 0x60 },
     { "26",   0x23c, 0x0c, 0x64, 0x68, 0x70, 0x00, 0x104, 0x00, 0x50 },
+    // iOS 26.2.1 (from a device's layout hint, 2026-12-16): bundle records are
+    // 0x23c long with the container reference at +0x60 (26 had +0x64);
+    // plug-in records are 0xe8 long with the container at +0x60 (26.1 was
+    // 0xec). Only the size/offset pairs are measured; the other fields follow
+    // 26.1's shift and the scorer keeps whichever maps the most containers.
+    { "26.2", 0x23c, 0x0c, 0x60, 0x64, 0x6c, 0x00, 0x0e8, 0x0c, 0x60 },
+    { "26.2b", 0x23c, 0x10, 0x60, 0x68, 0x70, 0x00, 0x0e8, 0x10, 0x60 },
     // iOS 27.2 (from a device's layout hint): container fields 4 bytes later
     // than on 27.0. Whether the bundle id moved too isn't known yet, so both
     // positions are tried; the one that maps the most containers wins.
