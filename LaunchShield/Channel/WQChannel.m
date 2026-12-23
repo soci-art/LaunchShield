@@ -44,6 +44,7 @@
 @end
 
 static NSMutableDictionary<NSString *, MCMRetainedLease *> *MCMActiveLeases(void);
+static void wq_lookup_miss_clear_all(void);
 
 @implementation WQOp
 
@@ -241,6 +242,7 @@ static void LSFullScanProgress(int64_t done, int64_t total, BOOL finished)
     _groupContainers = nil;
     _groupContainersAt = 0;
     _groupContainersLoaded = NO;
+    wq_lookup_miss_clear_all();
 }
 
 - (NSString *)chosenIdentifier
@@ -696,6 +698,14 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
 - (NSString *)rawContainerMetadataIdentifierForPath:(NSString *)path
 {
     NSString *meta = [path stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+    // containermanagerd 把这些 plist 写成 root:wheel 600：沙盒扩展改不了
+    // POSIX 属主权限，uid 501 永远打不开。先看一眼，跳过注定失败的 open（每次
+    // 还要连带两次授权 + 一行 errno 日志；27.3 上一次刷新就刷了 4414 行）。
+    struct stat metaStat;
+    if (lstat(meta.fileSystemRepresentation, &metaStat) == 0 && metaStat.st_uid == 0 &&
+        (metaStat.st_mode & 0044) == 0) {
+        return nil;
+    }
     NSData *data = wq_read(meta, 64 * 1024, NULL);
     if (!data.length) return nil;
     id plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
@@ -784,8 +794,10 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
     for (NSString *root in roots) {
         if (rows.count) break;
         for (NSString *path in wq_enumerate(root, 0, nil, nil) ?: @[]) {
-            NSString *identifier = [self labelForPath:path];
-            if (identifier.length) [rows addObject:@{ @"identifier": identifier, @"path": path }];
+            @autoreleasepool {
+                NSString *identifier = [self labelForPath:path];
+                if (identifier.length) [rows addObject:@{ @"identifier": identifier, @"path": path }];
+            }
         }
     }
     wq_log(@"containers: scan machinery resolved %lu", (unsigned long)rows.count);
@@ -929,9 +941,38 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
     return path;
 }
 
+// container 查找的失败负缓存：LS 版式认不出来时，每一条配方、每一轮复查都会
+// 把 containerForBundleID 打一遍，而一次失败的查找要遍历 /Data/Application
+// 全部 300 多个 UUID、逐个读 metadata（约 1 秒、339 次 open 失败）。同一个
+// bundleID 30 秒内不再重查；刷新容器（invalidateContainers）时清空。
+static NSMutableDictionary<NSString *, NSNumber *> *gLookupMissAt;
+static const NSTimeInterval kLookupMissTTL = 30.0;
+
+static BOOL wq_lookup_miss_hit(NSString *bundleID)
+{
+    @synchronized (NSObject.class) {
+        NSNumber *at = gLookupMissAt[bundleID];
+        return at != nil && NSDate.date.timeIntervalSinceReferenceDate - at.doubleValue < kLookupMissTTL;
+    }
+}
+
+static void wq_lookup_miss_note(NSString *bundleID)
+{
+    @synchronized (NSObject.class) {
+        if (!gLookupMissAt) gLookupMissAt = [NSMutableDictionary new];
+        gLookupMissAt[bundleID] = @(NSDate.date.timeIntervalSinceReferenceDate);
+    }
+}
+
+static void wq_lookup_miss_clear_all(void)
+{
+    @synchronized (NSObject.class) { gLookupMissAt = nil; }
+}
+
 - (WQAppContainer *)resolvedContainerForBundleID:(NSString *)bundleID
 {
     if (![self isCanonicalBundleIdentifier:bundleID]) return nil;
+    if (wq_lookup_miss_hit(bundleID)) return nil;
 
     NSString *lookupError = nil;
     NSString *path = [self canonicalApplicationDataPath:
@@ -951,20 +992,25 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
         NSString *listError = nil;
         NSArray<NSString *> *names = wq_list(root, &listError);
         for (NSString *name in names ?: @[]) {
-            if (name.length != 36 || [name containsString:@"/"] ||
-                ![[NSUUID alloc] initWithUUIDString:name]) continue;
-            NSString *candidate = [self canonicalApplicationDataPath:
-                [root stringByAppendingPathComponent:name]];
-            if (!candidate.length) continue;
-            NSString *metadataIdentifier = [self rawContainerMetadataIdentifierForPath:candidate];
-            if ([metadataIdentifier isEqualToString:bundleID]) {
-                path = candidate;
-                break;
+            // 一趟 300 多个容器：逐个包 autoreleasepool，别让临时字符串攒满
+            // 整个长 work 块的池子。
+            @autoreleasepool {
+                if (name.length != 36 || [name containsString:@"/"] ||
+                    ![[NSUUID alloc] initWithUUIDString:name]) continue;
+                NSString *candidate = [self canonicalApplicationDataPath:
+                    [root stringByAppendingPathComponent:name]];
+                if (!candidate.length) continue;
+                NSString *metadataIdentifier = [self rawContainerMetadataIdentifierForPath:candidate];
+                if ([metadataIdentifier isEqualToString:bundleID]) {
+                    path = candidate;
+                    break;
+                }
             }
         }
         if (!path.length) {
-            wq_log(@"container lookup: %@ unresolved (MCM=%@, metadata=%@)",
-                   bundleID, lookupError ?: @"no path", listError ?: @"not found");
+            wq_log(@"container lookup: %@ unresolved (MCM=%@, metadata=%@); not retrying for %d s",
+                   bundleID, lookupError ?: @"no path", listError ?: @"not found", (int)kLookupMissTTL);
+            wq_lookup_miss_note(bundleID);
             return nil;
         }
         wq_log(@"container lookup: %@ resolved by metadata fallback", bundleID);
@@ -972,6 +1018,7 @@ int64_t MCMActivateContainer(uint64_t cls, NSString *identifier, BOOL group, NSS
         wq_log(@"container lookup: %@ resolved by MCM", bundleID);
     }
 
+    @synchronized (NSObject.class) { [gLookupMissAt removeObjectForKey:bundleID]; }
     WQAppContainer *container = [WQAppContainer new];
     container.identifier = bundleID;
     container.path = path;
